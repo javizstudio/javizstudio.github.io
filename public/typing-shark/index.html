@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Typing Shark</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- MENU SCREEN -->
+<div id="menu-screen" class="screen">
+  <div class="title-area">
+    <div class="shark-icon">🦈</div>
+    <h1>Typing Shark</h1>
+    <p class="subtitle">Improve your typing speed & accuracy</p>
+  </div>
+  <div class="level-select">
+    <h2>Select Level</h2>
+    <div class="level-grid" id="level-grid"></div>
+  </div>
+  <button class="settings-btn" onclick="toggleSettings()">⚙️ Settings</button>
+</div>
+
+<!-- SETTINGS PANEL -->
+<div id="settings-screen" class="screen hidden">
+  <div class="settings-box">
+    <h2>⚙️ Settings</h2>
+    <div class="setting-row">
+      <label for="set-speed">Word Speed</label>
+      <div class="setting-control">
+        <input type="range" id="set-speed" min="0.5" max="2" step="0.1" value="1" oninput="updateSettingLabel(this,'speed-val','×')" />
+        <span id="speed-val" class="setting-value">×1</span>
+      </div>
+    </div>
+    <div class="setting-row">
+      <label for="set-font">Font Size</label>
+      <div class="setting-control">
+        <input type="range" id="set-font" min="12" max="28" step="1" value="16" oninput="updateSettingLabel(this,'font-val','px')" />
+        <span id="font-val" class="setting-value">16px</span>
+      </div>
+    </div>
+    <div class="setting-row">
+      <label for="set-sfx">SFX Volume</label>
+      <div class="setting-control">
+        <input type="range" id="set-sfx" min="0" max="100" step="5" value="70" oninput="updateSettingLabel(this,'sfx-val','%')" />
+        <span id="sfx-val" class="setting-value">70%</span>
+      </div>
+    </div>
+    <div class="setting-row">
+      <label for="set-music">Background Music</label>
+      <div class="setting-control">
+        <input type="range" id="set-music" min="0" max="100" step="5" value="40" oninput="updateSettingLabel(this,'music-val','%')" />
+        <span id="music-val" class="setting-value">40%</span>
+      </div>
+    </div>
+    <div class="setting-row">
+      <label>Music On/Off</label>
+      <div class="setting-control">
+        <button id="btn-music-toggle" onclick="toggleMusic()">🎵 Play Music</button>
+      </div>
+    </div>
+    <button onclick="saveSettings(); toggleSettings()">✅ Done</button>
+  </div>
+</div>
+
+<!-- GAME SCREEN -->
+<div id="game-screen" class="screen hidden">
+  <div class="hud">
+    <div class="hud-item">
+      <span class="hud-label">Level</span>
+      <span id="hud-level">1</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">Score</span>
+      <span id="hud-score">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">Lives</span>
+      <span id="hud-lives">❤️❤️❤️</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">WPM</span>
+      <span id="hud-wpm">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">Accuracy</span>
+      <span id="hud-accuracy">100%</span>
+    </div>
+    <button id="btn-pause" onclick="togglePause()">⏸ Pause</button>
+    <button id="btn-menu" onclick="goToMenu()">🏠 Menu</button>
+  </div>
+
+  <div id="ocean">
+    <div id="shark-container">
+      <div id="shark">🦈</div>
+    </div>
+    <div id="words-container"></div>
+    <div id="bubbles-container"></div>
+  </div>
+
+  <div id="input-area">
+    <input type="text" id="typing-input" autocomplete="off" autocorrect="off"
+           autocapitalize="off" spellcheck="false" placeholder="Type here..." />
+    <div id="current-target">Target: <span id="target-word">—</span></div>
+  </div>
+
+  <div id="mouse-bar" class="hidden">
+    <span id="mouse-instruction">Click the targets with the correct mouse button!</span>
+  </div>
+
+  <div id="pause-overlay" class="hidden">
+    <div class="overlay-box">
+      <h2>⏸ Paused</h2>
+      <button onclick="togglePause()">▶ Resume</button>
+      <button onclick="goToMenu()">🏠 Menu</button>
+    </div>
+  </div>
+</div>
+
+<!-- GAME OVER SCREEN -->
+<div id="gameover-screen" class="screen hidden">
+  <div class="overlay-box">
+    <div id="gameover-icon">💀</div>
+    <h2 id="gameover-title">Game Over</h2>
+    <div class="stats-grid">
+      <div class="stat"><span class="stat-label">Score</span><span id="go-score">0</span></div>
+      <div class="stat" id="go-wpm-stat"><span class="stat-label">WPM</span><span id="go-wpm">0</span></div>
+      <div class="stat"><span class="stat-label">Accuracy</span><span id="go-accuracy">0%</span></div>
+      <div class="stat" id="go-words-stat"><span class="stat-label">Words Typed</span><span id="go-words">0</span></div>
+    </div>
+    <div class="gameover-buttons">
+      <button onclick="restartGame()">🔄 Play Again</button>
+      <button onclick="goToMenu()">🏠 Menu</button>
+    </div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
