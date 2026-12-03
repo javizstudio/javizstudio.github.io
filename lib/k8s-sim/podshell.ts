@@ -6,12 +6,13 @@ import type { Cluster } from "./cluster";
 import { curl } from "./http";
 import type { Obj } from "./model";
 import { storeFor } from "./volumes";
+import { ACCOUNT, podCredentials, s3 } from "./aws";
 
 type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 const out = (text: string): Line => ({ kind: "out", text });
 const err = (text: string): Line => ({ kind: "err", text });
 
-export type ExecInfo = { pod: string; podUid: string; wrote: string[]; read?: string; readOk?: boolean; storage?: string; http?: any };
+export type ExecInfo = { pod: string; podUid: string; wrote: string[]; read?: string; readOk?: boolean; storage?: string; http?: any; aws?: any };
 
 /** Split a shell line into words, keeping quoted text together and > / >> as their own words. */
 function words(line: string): string[] {
@@ -156,15 +157,37 @@ function runOne(c: Cluster, pod: Obj, cmd: string[], ns: string, lines: Line[], 
             output = ["Filesystem     Size   Used  Mounted on", "overlay        20G    4.1G  /", ...mounts];
             break;
         }
+        case "aws": {
+            const creds = podCredentials(c, pod);
+            if ("error" in creds) {
+                lines.push(err(creds.error));
+                info.aws = { ok: false, noCreds: true };
+                return false;
+            }
+            const [svc, ...more] = rest;
+            if (svc === "sts" && more[0] === "get-caller-identity") {
+                output = JSON.stringify({ UserId: `AROAEXAMPLEPOD:${creds.arn.split("/").pop()}`, Account: ACCOUNT, Arn: creds.arn }, null, 4).split("\n");
+                info.aws = { ok: true, role: creds.role };
+                break;
+            }
+            if (svc !== "s3") {
+                lines.push(err("aws: inside a pod this practice CLI supports: aws sts get-caller-identity, aws s3 ls"));
+                return false;
+            }
+            const r = s3(c, creds.role, creds.arn, more);
+            info.aws = { ok: r.ok, role: creds.role, ...(r.extra?.s3 ?? {}) };
+            for (const l of r.lines) if (l.text) lines.push(l.kind === "err" ? err(l.text) : out(l.text));
+            return r.ok;
+        }
         case "curl":
         case "wget": {
-            const r = curl(c, name === "wget" ? rest.filter((x) => !x.startsWith("-")) : rest, { inCluster: true, ns });
+            const r = curl(c, name === "wget" ? rest.filter((x) => !x.startsWith("-")) : rest, { inCluster: true, ns, from: pod });
             info.http = r.http;
             lines.push(...r.lines);
             return r.http.status > 0;
         }
         default:
-            lines.push(err(`sh: ${name}: not found (this practice shell has: echo, cat, ls, rm, touch, env, df, hostname, date, curl)`));
+            lines.push(err(`sh: ${name}: not found (this practice shell has: echo, cat, ls, rm, touch, env, df, hostname, date, curl, aws)`));
             return false;
     }
     if (target) {

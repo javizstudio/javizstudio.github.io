@@ -11,6 +11,7 @@ import { probeDue, runProbe } from "./apps";
 import { karpenter, deleteNodeAndClaim } from "./karpenter";
 import { markSelectedNode, podVolumeProblem, volumeController, volumeFitsNode, volumesReady } from "./volumes";
 import { commandPlan, cronJobController, jobController, statefulSetController } from "./workloads";
+import { kubeletMinorOf, minor } from "./aws";
 
 // ---------- shared helpers ----------
 export const podReady = (p: Obj) => !!p.status?.conditions?.some((c: any) => c.type === "Ready" && c.status === "True");
@@ -113,6 +114,7 @@ export const revisionOf = (rs: Obj) => Number(rs.metadata.annotations?.["deploym
 export function runControllers(c: Cluster) {
     namespaceController(c);
     garbageCollector(c);
+    controlPlaneController(c);
     nodegroupController(c);
     nodeLifecycle(c);
     deploymentController(c);
@@ -226,9 +228,33 @@ export function startDraining(c: Cluster, node: Obj, taint?: any) {
     c.changed = true;
 }
 
+function controlPlaneController(c: Cluster) {
+    const cp = c.controlPlane;
+    if (cp.status === "UPDATING" && c.now >= (cp.readyAt ?? 0)) {
+        c.k8sVersion = cp.target!;
+        c.controlPlane = { status: "ACTIVE" };
+        c.changed = true;
+    }
+}
+
 function nodegroupController(c: Cluster) {
     const ng = c.nodegroup;
     const mine = c.list("Node").filter((n) => n.metadata.labels?.["eks.amazonaws.com/nodegroup"] === ng.name && !n.status._draining);
+    const outdated = mine.filter((n) => kubeletMinorOf(n) !== minor(ng.version));
+    if (outdated.length) {
+        // Rolling update: add one new node (surge), and once it's Ready, drain the oldest outdated node
+        const booting = mine.some((n) => !nodeReady(n));
+        const draining = c.list("Node").some((n) => n.metadata.labels?.["eks.amazonaws.com/nodegroup"] === ng.name && n.status._draining);
+        if (mine.length <= ng.desired && !booting && !draining) {
+            const n = c.addGroupNode();
+            c.event(n, "Normal", "NodegroupUpdate", `Launched ${ng.version} node for nodegroup ${ng.name} rolling update`, "eks");
+        } else if (mine.length > ng.desired && !booting && !draining) {
+            const old = [...outdated].sort((a, b) => a.metadata.creationTimestamp - b.metadata.creationTimestamp)[0];
+            c.event(old, "Normal", "NodegroupUpdate", `Draining outdated node (kubelet ${old.status.nodeInfo.kubeletVersion}) for nodegroup ${ng.name} rolling update`, "eks");
+            startDraining(c, old);
+        }
+        return;
+    }
     for (let i = mine.length; i < ng.desired; i++) c.addGroupNode();
     if (mine.length > ng.desired) {
         // AWS removes the emptiest nodes first and drains them before termination
@@ -373,7 +399,17 @@ function replicaSetController(c: Cluster) {
 
 function daemonSetController(c: Cluster) {
     for (const ds of c.list("DaemonSet")) {
-        const pods = c.ownedBy(ds, "Pod").filter(podActive);
+        const rev = templateHash(ds.spec.template);
+        // Rolling update: replace one outdated pod at a time (maxUnavailable 1)
+        const all = c.ownedBy(ds, "Pod");
+        if (!all.some((p) => p.metadata.deletionTimestamp || !podReady(p))) {
+            const old = all.find((p) => p.metadata.labels?.["controller-revision-hash"] !== rev);
+            if (old) {
+                c.remove(old);
+                c.event(ds, "Normal", "SuccessfulDelete", `Deleted pod: ${old.metadata.name}`, "daemonset-controller");
+            }
+        }
+        const pods = all.filter(podActive);
         for (const n of c.list("Node")) {
             if (n.status._draining) continue;
             if (pods.some((p) => p.spec.nodeName === n.metadata.name)) continue;
@@ -383,7 +419,7 @@ function daemonSetController(c: Cluster) {
                 metadata: {
                     name: `${ds.metadata.name}-${c.rand(5)}`,
                     namespace: ds.metadata.namespace,
-                    labels: { ...(ds.spec.template.metadata?.labels ?? {}) },
+                    labels: { ...(ds.spec.template.metadata?.labels ?? {}), "controller-revision-hash": rev },
                     ownerReferences: [{ apiVersion: "apps/v1", kind: "DaemonSet", name: ds.metadata.name, uid: ds.metadata.uid, controller: true }],
                 } as any,
                 spec: { ...clone(ds.spec.template.spec), nodeName: n.metadata.name },

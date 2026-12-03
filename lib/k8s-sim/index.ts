@@ -11,3 +11,4 @@ export { anyDeploymentReady } from "./controllers";
 export { KNOWN_REPOS } from "./helm";
 export { appAnswer, appProfile, upFor } from "./apps";
 export { disruptionsAllowed } from "./controllers";
+export { ADDON_VERSIONS, PROFILES } from "./aws";

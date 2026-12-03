@@ -21,7 +21,9 @@ import {
     type Obj,
 } from "./model";
 import { appProfile, upFor } from "./apps";
-import { ADMIN, authorize, forbiddenMessage, identityFor, type Identity } from "./rbac";
+import { identityFromAws } from "./rbac";
+import { SERVER } from "./aws";
+import { authorize, forbiddenMessage, identityFor, type Identity } from "./rbac";
 import { YamlError, parseAll, stringify } from "./yaml";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
@@ -43,7 +45,7 @@ const VALUE_FLAGS = new Set([
     "namespace", "output", "selector", "filename", "container", "label-columns", "as", "as-group", "context", "type", "image", "replicas", "port", "target-port", "name",
     "min", "max", "cpu-percent", "from-literal", "requests", "limits", "verb", "resource", "resource-name", "role", "clusterrole", "user", "group", "serviceaccount", "rule", "class",
     "to-revision", "tail", "field-selector", "patch", "env", "from", "restart", "current-replicas", "tcp", "cluster", "nodes", "nodes-min", "nodes-max", "region", "set", "set-string",
-    "version", "repo", "timeout", "sort-by", "dry-run", "request-timeout", "since", "min-available", "max-unavailable", "hard", "schedule",
+    "version", "repo", "timeout", "sort-by", "dry-run", "request-timeout", "since", "min-available", "max-unavailable", "hard", "schedule", "configuration-values", "kubernetes-version", "service-account-role-arn",
 ]);
 
 export type Args = { pos: string[]; flags: Record<string, string[]> };
@@ -182,6 +184,10 @@ const PRINTERS: Record<string, Printer> = {
         },
     },
     LimitRange: { head: ["NAME", "CREATED AT"], row: (o, c) => [o.metadata.name, stamp(c, o)] },
+    NetworkPolicy: {
+        head: ["NAME", "POD-SELECTOR", "AGE"],
+        row: (o, c) => [o.metadata.name, Object.entries(o.spec.podSelector?.matchLabels ?? {}).map(([k, v]) => `${k}=${v}`).join(",") || "<none>", age(c, o)],
+    },
     PersistentVolumeClaim: {
         head: ["NAME", "STATUS", "VOLUME", "CAPACITY", "ACCESS MODES", "STORAGECLASS", "AGE"],
         row: (o, c) => [o.metadata.name, o.status?.phase ?? "Pending", o.spec.volumeName ?? "", o.status?.capacity?.storage ?? "", accessShort(o.spec.accessModes), o.spec.storageClassName ?? "<unset>", age(c, o)],
@@ -260,6 +266,8 @@ function jsonpath(expr: string, data: any): string {
     walk(data, m[1].replace(/^\./, "").split(".").filter(Boolean));
     return results.map((r) => (typeof r === "object" ? JSON.stringify(r) : String(r))).join(" ");
 }
+
+const USERS: KindInfo = { kind: "User", plural: "users", short: [], apiVersion: "v1", group: "", namespaced: false };
 
 // ---------- the command runner ----------
 type Ctx = {
@@ -953,6 +961,12 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
                 });
                 return void lines.push(out(`deployment.apps/${name} resource requirements updated`));
             }
+            if (what === "serviceaccount" || what === "sa") {
+                const sa = r.find((x) => !x.includes("/") && !kindOf(x) && x !== t.names[0]);
+                if (!sa) throw new KubeError("error: Try: kubectl set serviceaccount deployment/reports reports-sa", "BadRequest");
+                c.update("Deployment", ns, name, (d) => (d.spec.template.spec.serviceAccountName = sa));
+                return void lines.push(out(`deployment.apps/${name} serviceaccount updated`));
+            }
             if (what === "env") {
                 const from = flag(args, "from");
                 c.update("Deployment", ns, name, (d) => {
@@ -1207,6 +1221,10 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
 
         case "auth": {
             const [sub, v, res] = rest;
+            if (sub === "whoami") {
+                const extra = ctx.id.arn ? [["Extra: arn", `[${ctx.id.arn}]`], ["Extra: canonicalArn", `[${ctx.id.principal}]`], ["Extra: principalId", `[AROAEXAMPLE:${ctx.id.arn.split("/").pop()}]`]] : [];
+                return void lines.push(...table([["ATTRIBUTE", "VALUE"], ["Username", ctx.id.user], ["Groups", `[${ctx.id.groups.join(" ")}]`], ...extra]));
+            }
             if (sub !== "can-i" || !v || !res) throw new KubeError("error: Try: kubectl auth can-i list pods --as=jane -n dev", "BadRequest");
             const [rname, name] = res.split("/");
             const kind = kindOf(rname);
@@ -1238,7 +1256,7 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
             return void lines.push(out("Kubernetes control plane is running at https://3F2A9C1B0D.gr7.us-east-1.eks.amazonaws.com"), out("CoreDNS is running at https://3F2A9C1B0D.gr7.us-east-1.eks.amazonaws.com/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy"));
 
         case "version":
-            return void lines.push(out("Client Version: v1.30.4"), out("Kustomize Version: v5.0.4-0.20230601165947-6ce0bf390ce3"), out("Server Version: v1.30.4-eks-a737599"));
+            return void lines.push(out("Client Version: v1.31.1"), out("Kustomize Version: v5.4.2"), out(`Server Version: ${SERVER[c.k8sVersion]}`));
 
         case "api-resources":
             return void lines.push(...table([["NAME", "SHORTNAMES", "APIVERSION", "NAMESPACED", "KIND"], ...KINDS.map((k) => [k.plural, k.short.join(","), k.apiVersion, String(k.namespaced), k.kind])]));
@@ -1293,9 +1311,23 @@ function podLogs(c: Cluster, pod: Obj, tail?: string): Line[] {
 export function kubectl(c: Cluster, tokens: string[]): Out {
     const args = parseArgs(tokens);
     const [verb = "", ...rest] = args.pos;
-    const id = flag(args, "as") ? identityFor(flag(args, "as"), args.flags["as-group"]) : ADMIN;
     const ns = flag(args, "namespace") ?? c.currentNamespace;
-    const ctx: Ctx = { c, id, ns, allNs: hasFlag(args, "all-namespaces"), args, lines: [], extra: {} };
+    // Who is calling: the IAM identity from the AWS profile, mapped by an EKS access entry
+    const base = identityFromAws(c);
+    const offline = ["config", "version", "api-resources"].includes(verb);
+    if (!base && !offline) {
+        return { lines: [{ kind: "err", text: "error: You must be logged in to the server (Unauthorized)" }], ok: false, verb, ns, extra: { unauthorized: true, profile: c.awsProfile } };
+    }
+    let id = base ?? identityFor("system:anonymous");
+    const as = flag(args, "as");
+    if (as && base) {
+        // Impersonation (--as) is itself a permission
+        if (!authorize(c, base, "impersonate", USERS, undefined, as)) {
+            return { lines: [{ kind: "err", text: `Error from server (Forbidden): users "${as}" is forbidden: User "${base.user}" cannot impersonate resource "users" in API group "" at the cluster scope` }], ok: false, verb, ns };
+        }
+        id = identityFor(as, args.flags["as-group"]);
+    }
+    const ctx: Ctx = { c, id, ns, allNs: hasFlag(args, "all-namespaces"), args, lines: [], extra: { profile: c.awsProfile, user: id.user } };
     const kindWord = verb === "get" || verb === "describe" || verb === "delete" || verb === "scale" || verb === "expose" || verb === "autoscale" ? rest[0]?.split(/[,/]/)[0] : verb === "create" ? rest[0] : undefined;
     const res: Out = { lines: [], ok: true, verb, ns, resource: kindWord ? kindOf(kindWord)?.plural : undefined, name: rest[1] ?? rest[0]?.split("/")[1] };
     if (!verb) {

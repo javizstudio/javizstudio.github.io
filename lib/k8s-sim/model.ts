@@ -59,6 +59,7 @@ export const KINDS: KindInfo[] = [
     K("DaemonSet", "daemonsets", "apps/v1", true, ["ds"]),
     K("HorizontalPodAutoscaler", "horizontalpodautoscalers", "autoscaling/v2", true, ["hpa"]),
     K("Ingress", "ingresses", "networking.k8s.io/v1", true, ["ing"]),
+    K("NetworkPolicy", "networkpolicies", "networking.k8s.io/v1", true, ["netpol"]),
     K("PodDisruptionBudget", "poddisruptionbudgets", "policy/v1", true, ["pdb"]),
     K("PersistentVolumeClaim", "persistentvolumeclaims", "v1", true, ["pvc"]),
     K("PersistentVolume", "persistentvolumes", "v1", false, ["pv"]),

@@ -7,6 +7,7 @@ import { TICK_SECONDS } from "./cluster";
 import { parseCpu, parseMem, type Obj } from "./model";
 import { INSTANCE_TYPES, SPOT_DISCOUNT, allocatable, type InstanceType } from "./registry";
 import { requiredZone } from "./volumes";
+import { kubeletMinorOf, minor } from "./aws";
 import { isDaemonPod, nodeAlloc, nodeReady, nodeUsage, podFitsNode, podRequests, podsOn, setCond, startDraining } from "./controllers";
 
 const CAPACITY = "karpenter.sh/capacity-type";
@@ -150,6 +151,7 @@ function materializeClaims(c: Cluster) {
                 labels: { ...(pool.spec.template.metadata?.labels ?? {}), [POOL]: pool.metadata.name, [CAPACITY]: claim.metadata.labels![CAPACITY] },
                 taints: pool.spec.template.spec.taints ?? [],
                 readyAfter: 2,
+                version: c.k8sVersion,
             });
             st.nodeName = node.metadata.name;
             st.providerID = node.spec.providerID;
@@ -245,6 +247,14 @@ function disrupt(c: Cluster, pools: Obj[]) {
         const policy = dis.consolidationPolicy ?? "WhenEmptyOrUnderutilized";
         const after = seconds(dis.consolidateAfter, 0);
         const nodes = c.list("Node").filter((n) => n.metadata.labels?.[POOL] === pool.metadata.name && !n.status._draining && nodeReady(n));
+        // Drift: after a control plane upgrade, the EC2NodeClass AMI alias (al2023@latest) points at a newer
+        // image, so nodes on the old version no longer match and are replaced one at a time
+        const drifted = nodes.find((n) => kubeletMinorOf(n) !== minor(c.k8sVersion));
+        if (drifted && !acted && !anyPending && !inFlight && c.controlPlane.status === "ACTIVE") {
+            c.event(drifted, "Normal", "DisruptionTerminating", "Disrupting Node: Drifted/Replace", "karpenter");
+            startDraining(c, drifted, { key: "karpenter.sh/disrupted", effect: "NoSchedule" });
+            acted = true;
+        }
         for (const n of nodes) {
             const user = podsOn(c, n).filter((p) => !isDaemonPod(p));
             const blocked = user.some((p) => p.metadata.annotations?.["karpenter.sh/do-not-disrupt"] === "true");

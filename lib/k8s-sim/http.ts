@@ -7,9 +7,10 @@ import { endpointsFor, ingressClassOf } from "./controllers";
 import type { Obj } from "./model";
 import { imageRepo } from "./registry";
 import { appAnswer } from "./apps";
+import { networkAllows } from "./network";
 
 type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
-export type HttpResult = { status: number; pod?: string; via?: string; timeout?: boolean };
+export type HttpResult = { status: number; pod?: string; via?: string; timeout?: boolean; blocked?: boolean };
 
 const out = (text: string): Line => ({ kind: "out", text });
 const err = (text: string): Line => ({ kind: "err", text });
@@ -30,7 +31,7 @@ function pickPod(c: Cluster, key: string, pods: Obj[]): Obj {
     return pods[n % pods.length];
 }
 
-function toService(c: Cluster, svc: Obj, port: number, inCluster: boolean, path = "/"): { lines: Line[]; http: HttpResult } {
+function toService(c: Cluster, svc: Obj, port: number, inCluster: boolean, path = "/", from?: Obj): { lines: Line[]; http: HttpResult } {
     const sp = svc.spec.ports.find((p: any) => p.port === port);
     if (!sp) {
         return { lines: [err(`curl: (7) Failed to connect to ${svc.metadata.name} port ${port} after 3 ms: Couldn't connect to server`)], http: { status: 0 } };
@@ -42,6 +43,14 @@ function toService(c: Cluster, svc: Obj, port: number, inCluster: boolean, path 
             : { lines: [out("<html><body><h1>503 Service Temporarily Unavailable</h1></body></html>"), out("(the Service has no ready pods behind it: check kubectl get endpoints)")], http: { status: 503, via: svc.metadata.name } };
     }
     const pod = pickPod(c, `${svc.metadata.namespace}/${svc.metadata.name}`, ready);
+    const targetPort = typeof sp.targetPort === "number" ? sp.targetPort : 80;
+    const net = networkAllows(c, inCluster ? from : undefined, pod, targetPort);
+    if (!net.ok) {
+        // The VPC CNI drops the packets: the caller just waits
+        return inCluster
+            ? { lines: [err(`curl: (28) Failed to connect to ${svc.metadata.name} port ${port} after 10002 ms: Timeout was reached`)], http: { status: 0, timeout: true, blocked: true, pod: pod.metadata.name, via: svc.metadata.name } }
+            : { lines: [out("<html><body><h1>504 Gateway Time-out</h1></body></html>"), out("(the load balancer couldn't reach any pod)")], http: { status: 504, timeout: true, blocked: true, pod: pod.metadata.name, via: svc.metadata.name } };
+    }
     return answerFrom(c, pod, path, inCluster, svc.metadata.name);
 }
 
@@ -78,7 +87,7 @@ function viaIngress(c: Cluster, ing: Obj, host: string | undefined, path: string
     return { lines: r.lines, http: { ...r.http, via: `${ing.metadata.name} → ${svc.metadata.name}` } };
 }
 
-export function curl(c: Cluster, tokens: string[], opts: { inCluster: boolean; ns: string }): { lines: Line[]; http: HttpResult } {
+export function curl(c: Cluster, tokens: string[], opts: { inCluster: boolean; ns: string; from?: Obj }): { lines: Line[]; http: HttpResult } {
     let url = "";
     let hostHeader: string | undefined;
     let showHeaders = false;
@@ -124,7 +133,7 @@ export function curl(c: Cluster, tokens: string[], opts: { inCluster: boolean; n
         const svcNs = parts[1] && (parts.length === 2 || parts[2] === "svc") ? parts[1] : opts.ns;
         const svc = c.get("Service", svcNs, svcName) ?? svcs.find((s) => s.spec.clusterIP === host);
         if (svc && (parts.length <= 2 || (parts[2] === "svc" && (parts.length === 3 || parts.slice(3).join(".") === "cluster.local")) || svc.spec.clusterIP === host)) {
-            return finish(toService(c, svc, port, true, path));
+            return finish(toService(c, svc, port, true, path, opts.from));
         }
         const pod = c.list("Pod").find((p) => p.status?.podIP === host);
         if (pod) return finish(answerFrom(c, pod, path, true));

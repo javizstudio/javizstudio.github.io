@@ -1,20 +1,22 @@
 // Missions for EKS Captain. They run on the offline engine in lib/k8s-sim.
 // Each mission has a check (is the goal met?) and solve steps (used by tests and by "jump to world").
 
-import { Cluster, podActive, podReady, anyDeploymentReady, authorize, identityFor, infoFor, parseMem, upFor, type ExecResult, type Obj } from "@/lib/k8s-sim";
+import { Cluster, podActive, podReady, anyDeploymentReady, authorize, identityFor, infoFor, parseMem, upFor, ADDON_VERSIONS, type ExecResult, type Obj } from "@/lib/k8s-sim";
 
 type ExecInfo = { pod: string; podUid: string; read?: string; readOk?: boolean; storage?: string };
 
 export const WORLDS = [
-    { icon: "🌱", title: "Basics" },
-    { icon: "🛠", title: "Day-2 operations" },
-    { icon: "📁", title: "Namespaces & YAML" },
-    { icon: "🌐", title: "Ingress" },
-    { icon: "⎈", title: "Helm" },
-    { icon: "🔐", title: "RBAC" },
-    { icon: "🚀", title: "Autoscaling & Karpenter" },
-    { icon: "❤️", title: "Healthy apps" },
-    { icon: "💾", title: "Storage & batch" },
+    { icon: "🌱", title: "Basics", summary: "Nodes, pods and Deployments. Self-healing, resource requests, scheduling, node groups, LoadBalancer Services." },
+    { icon: "🛠", title: "Day-2 operations", summary: "Logs, rolling updates, broken images, describe and events, rollback, CrashLoopBackOff, ConfigMaps and Secrets." },
+    { icon: "📁", title: "Namespaces & YAML", summary: "Namespaces and contexts, writing YAML with --dry-run, kubectl apply, label selectors and endpoints." },
+    { icon: "🌐", title: "Ingress", summary: "Ingress rules, the AWS Load Balancer Controller, one ALB for many apps." },
+    { icon: "⎈", title: "Helm", summary: "Chart repositories, install, upgrade, rollback, path routing with Ingress." },
+    { icon: "🔐", title: "RBAC", summary: "auth can-i, Roles and RoleBindings, ServiceAccounts, least privilege." },
+    { icon: "🚀", title: "Autoscaling & Karpenter", summary: "metrics-server and HPA, CPU requests, Karpenter NodePools, spot, consolidation, cleanup." },
+    { icon: "❤️", title: "Healthy apps", summary: "Readiness and liveness probes, OOMKilled and memory limits, PodDisruptionBudgets, ResourceQuota, LimitRange." },
+    { icon: "💾", title: "Storage & batch", summary: "PVCs and StorageClasses, the EBS CSI driver, volumes and zones, StatefulSets, Jobs, CronJobs." },
+    { icon: "🛡", title: "EKS security", summary: "IAM identities, EKS access entries and access policies, EKS Pod Identity for AWS access, NetworkPolicy with the VPC CNI." },
+    { icon: "⬆", title: "Upgrade day", summary: "Versions and upgrade insights, removed APIs, control plane upgrade, add-on updates, rolling node upgrades and Karpenter drift." },
 ] as const;
 
 export const RANKS = [
@@ -25,6 +27,7 @@ export const RANKS = [
     { from: 30, icon: "⚓", title: "Captain" },
     { from: 40, icon: "🎖", title: "Admiral" },
     { from: 49, icon: "🌟", title: "Fleet Admiral" },
+    { from: 62, icon: "🛰", title: "Cloud Commander" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -99,6 +102,16 @@ const writerAlive = (c: Cluster, path: string) => c.objs.some((o) => o.kind === 
 const pvc = (c: Cluster, ns: string, name: string) => c.get("PersistentVolumeClaim", ns, name);
 const jobDone = (c: Cluster, ns: string, name: string) => c.get("Job", ns, name)?.status?.conditions?.find((x: { status: string }) => x.status === "True")?.type as string | undefined;
 const notesPod = (c: Cluster) => firstPod(c, "default", "notes");
+
+const PRIYA_ROLE = "arn:aws:iam::111122223333:role/priya-dev";
+const REPORTS_ROLE = "arn:aws:iam::111122223333:role/reports-s3-read";
+const VIEW = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy";
+const priyaEntry = (c: Cluster) => c.accessEntries.find((e) => e.principalArn === PRIYA_ROLE);
+const reportsPod = (c: Cluster) => podsOf(c, "default", "reports").find((p) => p.status?._stage === "running") ?? podsOf(c, "default", "reports")[0];
+const hasCreds = (p?: Obj) => !!p?.spec.containers[0].env?.some((e: { name: string }) => e.name === "AWS_CONTAINER_CREDENTIALS_FULL_URI");
+const backToDefault = (c: Cluster) => (c.awsProfile !== "default" ? "unset AWS_PROFILE" : null);
+const allNodesOn = (c: Cluster, v: string) => c.list("Node").every((n) => n.status.nodeInfo.kubeletVersion.startsWith(`v${v}.`));
+const addonAt = (c: Cluster, name: string, k8s: string) => c.addons.find((a) => a.name === name)?.version === ADDON_VERSIONS[k8s]?.[name];
 
 // ---------- files the missions hand to the player ----------
 const SHOP_SVC = `# A teammate wrote this Service for the shop. Apply it, then test it.
@@ -477,6 +490,80 @@ spec:
       - name: migrate
         image: busybox:1.36
         command: ["sh", "-c", "echo connecting to database...; sleep 5; echo ERROR connection refused; exit 1"]
+`;
+
+const REPORTS = `# The reports app reads yesterday's files from S3 with the AWS CLI.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reports
+  labels:
+    app: reports
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reports
+  template:
+    metadata:
+      labels:
+        app: reports
+    spec:
+      containers:
+      - name: reports
+        image: amazon/aws-cli:2.17.0
+        command: ["sh", "-c", "sleep infinity"]
+`;
+
+const DENY_ALL = `# Deny all incoming traffic to every pod in the default namespace.
+# podSelector: {} selects all pods. No ingress rules means nothing is allowed in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+`;
+
+const ALLOW_API = `# Let only the web pods talk to the api pods, on port 80.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-allow-web
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: web
+    ports:
+    - protocol: TCP
+      port: 80
+`;
+
+const OLD_CRON = `# A weekly report CronJob from an old Git repo, written for Kubernetes 1.20.
+apiVersion: batch/v1beta1
+kind: CronJob
+metadata:
+  name: weekly-report
+spec:
+  schedule: "0 6 * * 1"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: report
+            image: busybox:1.36
+            command: ["sh", "-c", "echo building weekly report"]
 `;
 
 export const missions: Mission[] = [
@@ -1395,6 +1482,228 @@ export const missions: Mission[] = [
         learned: "Each run is a new Job named after the scheduled minute. Old Jobs are cleaned up (successfulJobsHistoryLimit: 3). Run one now with kubectl create job --from=cronjob/nightly-backup manual-run.",
         quiz: { question: 'What does the schedule "0 2 * * *" mean?', options: ["Every day at 02:00", "Every 2 minutes", "Twice a day"], answer: 0 },
         solve: ['kubectl create cronjob nightly-backup --image=busybox --schedule="*/1 * * * *" -- sh -c "echo backup done"', { waitFor: (c) => c.ownedBy(c.get("CronJob", "default", "nightly-backup")!, "Job").filter((j) => j.status?.conditions?.some((x: { type: string }) => x.type === "Complete")).length >= 2 }],
+    },
+    // ================= World 10: EKS security =================
+    {
+        id: "whoami",
+        world: 9,
+        icon: "🪪",
+        title: "Who am I?",
+        story:
+            "kubectl never asks for a password. On EKS, it signs every request with your AWS identity, and EKS maps that IAM identity to a Kubernetes user with an access entry. Look at both sides.",
+        goal: "Run aws sts get-caller-identity, then kubectl auth whoami.",
+        hint: (c) => (c.memo.sawCaller ? "kubectl auth whoami" : "aws sts get-caller-identity"),
+        check: (c, r) => {
+            if (r?.tool === "aws" && r.verb === "sts get-caller-identity" && r.ok) c.memo.sawCaller = true;
+            return !!c.memo.sawCaller && r?.verb === "auth" && r.args.pos[1] === "whoami" && !!r.ok;
+        },
+        learned: "You're the IAM role captain-admin. It has an access entry with AmazonEKSClusterAdminPolicy, because it created the cluster. No kubeconfig passwords, just IAM.",
+        quiz: { question: "How does EKS know who you are?", options: ["From your AWS IAM identity", "From a password in kubeconfig", "From your IP address"], answer: 0 },
+        solve: ["aws sts get-caller-identity", "kubectl auth whoami"],
+    },
+    {
+        id: "unauthorized",
+        world: 9,
+        icon: "⛔",
+        title: "A new teammate",
+        story: "Priya joined the team. She has her own AWS profile with the IAM role priya-dev. Switch to her profile and try kubectl as her.",
+        goal: "Run export AWS_PROFILE=priya, then kubectl get pods.",
+        hint: (c) => (c.awsProfile === "priya" ? "kubectl get pods" : "export AWS_PROFILE=priya"),
+        check: (c, r) => c.awsProfile === "priya" && r?.tool === "kubectl" && !!r.extra?.unauthorized,
+        learned: `Unauthorized (not Forbidden): EKS doesn't know this IAM role at all. Unauthorized means "who are you?", Forbidden means "I know you, but no".`,
+        quiz: { question: "Priya gets Unauthorized. Why?", options: ["Her IAM role has no access entry", "Her pod is broken", "The cluster is down"], answer: 0 },
+        solve: ["export AWS_PROFILE=priya", "kubectl get pods"],
+    },
+    {
+        id: "accessentry",
+        world: 9,
+        icon: "🎫",
+        title: "Let Priya in",
+        story:
+            "Only the admin may change access, so go back to your own profile first. Create an access entry for Priya's role, then attach the AmazonEKSViewPolicy, limited to the default namespace. Then test as Priya.",
+        goal: "Give priya-dev view access to default, then run kubectl get pods as Priya.",
+        hint: (c) => {
+            const e = priyaEntry(c);
+            const ready = e?.policies.some((p) => p.policyArn === VIEW);
+            if (!ready && c.awsProfile !== "default") return "unset AWS_PROFILE";
+            if (!e) return `aws eks create-access-entry --cluster-name my-cluster --principal-arn ${PRIYA_ROLE} --username priya`;
+            if (!ready) return `aws eks associate-access-policy --cluster-name my-cluster --principal-arn ${PRIYA_ROLE} --policy-arn ${VIEW} --access-scope type=namespace,namespaces=default`;
+            return c.awsProfile === "priya" ? "kubectl get pods" : "export AWS_PROFILE=priya";
+        },
+        check: (c, r) => c.awsProfile === "priya" && !!priyaEntry(c)?.policies.some((p) => p.policyArn === VIEW) && isGet(r, "pods") && r!.ns === "default",
+        learned: "Priya can read pods in default. Try kubectl delete pod <name> or kubectl get pods -n kube-system as her: Forbidden. Access policies are scoped, like RBAC (and they work together with it).",
+        quiz: { question: "What does an EKS access entry do?", options: ["Lets an IAM principal into the cluster", "Creates an IAM user", "Opens a port"], answer: 0 },
+        solve: [
+            "unset AWS_PROFILE",
+            `aws eks create-access-entry --cluster-name my-cluster --principal-arn ${PRIYA_ROLE} --username priya`,
+            `aws eks associate-access-policy --cluster-name my-cluster --principal-arn ${PRIYA_ROLE} --policy-arn ${VIEW} --access-scope type=namespace,namespaces=default`,
+            "export AWS_PROFILE=priya",
+            "kubectl get pods",
+        ],
+    },
+    {
+        id: "nocreds",
+        world: 9,
+        icon: "🪣",
+        title: "No credentials",
+        story: "Back to your own profile. The reports app reads files from the S3 bucket captain-reports. Run it from reports.yaml and try listing the bucket from inside its pod.",
+        goal: "Apply reports.yaml and run aws s3 ls s3://captain-reports inside the reports pod.",
+        hint: (c) => backToDefault(c) ?? (dep(c, "default", "reports") ? `kubectl exec ${reportsPod(c)?.metadata.name ?? "<reports-pod>"} -- aws s3 ls s3://captain-reports` : "kubectl apply -f reports.yaml"),
+        check: (_c, r) => r?.verb === "exec" && !!r.extra?.exec?.aws?.noCreds && String(r.extra.exec.pod).startsWith("reports-"),
+        learned: "Unable to locate credentials. Never bake AWS keys into images or Secrets. On EKS, a pod gets a short-lived IAM role through its ServiceAccount.",
+        quiz: { question: "Best way to give a pod access to S3 on EKS?", options: ["An IAM role through its ServiceAccount", "Access keys in the image", "The node's admin role"], answer: 0 },
+        files: { "reports.yaml": REPORTS },
+        solve: ["unset AWS_PROFILE", "kubectl apply -f reports.yaml", { waitFor: (c) => reportsPod(c)?.status?._stage === "running" }, (c) => `kubectl exec ${reportsPod(c)!.metadata.name} -- aws s3 ls s3://captain-reports`],
+    },
+    {
+        id: "podidentity",
+        world: 9,
+        icon: "🔑",
+        title: "EKS Pod Identity",
+        story:
+            "Four steps: install the eks-pod-identity-agent add-on, create a ServiceAccount, link it to the IAM role reports-s3-read with a pod identity association, and run the app as that ServiceAccount. Credentials are added when a pod starts, so it must start after the association.",
+        goal: "Set up Pod Identity for reports, then list s3://captain-reports from its pod.",
+        hint: (c) => {
+            const b = backToDefault(c);
+            if (b) return b;
+            if (!c.addons.some((a) => a.name === "eks-pod-identity-agent")) return "eksctl create addon --name eks-pod-identity-agent --cluster my-cluster";
+            if (!c.get("ServiceAccount", "default", "reports-sa")) return "kubectl create serviceaccount reports-sa";
+            if (!c.podIdentity.some((a) => a.serviceAccount === "reports-sa")) return `aws eks create-pod-identity-association --cluster-name my-cluster --namespace default --service-account reports-sa --role-arn ${REPORTS_ROLE}`;
+            if (tpl(c, "default", "reports") && dep(c, "default", "reports")!.spec.template.spec.serviceAccountName !== "reports-sa") return "kubectl set serviceaccount deployment/reports reports-sa";
+            if (!hasCreds(reportsPod(c))) return "kubectl rollout restart deployment reports";
+            return `kubectl exec ${reportsPod(c)?.metadata.name} -- aws s3 ls s3://captain-reports`;
+        },
+        check: (_c, r) => r?.verb === "exec" && r.extra?.exec?.aws?.ok === true && r.extra.exec.aws.bucket === "captain-reports",
+        learned: "The pod is now the role reports-s3-read (try aws sts get-caller-identity in it). Try s3://captain-payroll: AccessDenied. Least privilege: each app gets only what it needs.",
+        quiz: { question: "Which object links an IAM role to a pod's identity?", options: ["A pod identity association (for a ServiceAccount)", "A ConfigMap", "A NetworkPolicy"], answer: 0 },
+        solve: [
+            "eksctl create addon --name eks-pod-identity-agent --cluster my-cluster",
+            "kubectl create serviceaccount reports-sa",
+            `aws eks create-pod-identity-association --cluster-name my-cluster --namespace default --service-account reports-sa --role-arn ${REPORTS_ROLE}`,
+            "kubectl set serviceaccount deployment/reports reports-sa",
+            { waitFor: (c) => hasCreds(reportsPod(c)) && reportsPod(c)?.status?._stage === "running" && podsOf(c, "default", "reports").length === 1 },
+            (c) => `kubectl exec ${reportsPod(c)!.metadata.name} -- aws s3 ls s3://captain-reports`,
+        ],
+    },
+    {
+        id: "netpol",
+        world: 9,
+        icon: "🧱",
+        title: "A wall that isn't there",
+        story:
+            "Inside a cluster every pod can reach every other pod. deny-all.yaml blocks all incoming traffic in default. Apply it and curl the api from a web pod. Surprised? On EKS the VPC CNI only enforces NetworkPolicies after you turn it on.",
+        goal: 'Apply deny-all.yaml, enable network policy in the vpc-cni add-on, and see the web → api curl time out.',
+        hint: (c) => {
+            if (!c.get("NetworkPolicy", "default", "default-deny-ingress")) return "kubectl apply -f deny-all.yaml";
+            if (!c.networkPolicyEnabled) return c.memo.sawUnenforced ? `eksctl update addon --name vpc-cni --cluster my-cluster --configuration-values '{"enableNetworkPolicy": "true"}'` : `kubectl exec ${webPod(c)} -- curl http://api`;
+            return `kubectl exec ${webPod(c)} -- curl http://api`;
+        },
+        check: (c, r) => {
+            if (r?.verb === "exec" && r.extra?.http?.status === 200 && c.get("NetworkPolicy", "default", "default-deny-ingress") && !c.networkPolicyEnabled) c.memo.sawUnenforced = true;
+            return c.networkPolicyEnabled && !!c.get("NetworkPolicy", "default", "default-deny-ingress") && r?.verb === "exec" && !!r.extra?.http?.blocked;
+        },
+        learned: "Before you turned it on, the policy was just stored and ignored. Now the packets are dropped, so curl waits and times out. Always test a NetworkPolicy; don't assume it works.",
+        quiz: { question: "On EKS, a NetworkPolicy does nothing until…", options: ["Network policy is enabled in the VPC CNI", "You restart the node", "You add a LoadBalancer"], answer: 0 },
+        files: { "deny-all.yaml": DENY_ALL },
+        solve: [
+            "kubectl apply -f deny-all.yaml",
+            (c) => `kubectl exec ${webPod(c)} -- curl http://api`,
+            `eksctl update addon --name vpc-cni --cluster my-cluster --configuration-values '{"enableNetworkPolicy": "true"}'`,
+            (c) => `kubectl exec ${webPod(c)} -- curl http://api`,
+        ],
+    },
+    {
+        id: "allow",
+        world: 9,
+        icon: "🚪",
+        title: "Only web may call api",
+        story: "Now open exactly one door. allow-api.yaml lets pods labelled app=web reach pods labelled app=api on port 80. Everything else stays blocked.",
+        goal: "Apply allow-api.yaml and curl http://api from a web pod again.",
+        hint: (c) => (c.get("NetworkPolicy", "default", "api-allow-web") ? `kubectl exec ${webPod(c)} -- curl http://api` : "kubectl apply -f allow-api.yaml"),
+        check: (c, r) => c.networkPolicyEnabled && !!c.get("NetworkPolicy", "default", "api-allow-web") && r?.verb === "exec" && r.extra?.http?.status === 200 && String(r.extra?.exec?.pod ?? "").startsWith("web-") && r.extra.http.via === "api",
+        learned: "web → api works. Try the same curl from the notes pod: still blocked. Policies add up: deny everything, then allow only the paths you need.",
+        quiz: { question: "Two policies select the api pods: deny-all and allow-from-web. Result?", options: ["Only web can reach api", "Nothing can reach api", "Everything can reach api"], answer: 0 },
+        files: { "allow-api.yaml": ALLOW_API },
+        solve: ["kubectl apply -f allow-api.yaml", (c) => `kubectl exec ${webPod(c)} -- curl http://api`],
+    },
+
+    // ================= World 11: Upgrade day =================
+    {
+        id: "versions",
+        world: 10,
+        icon: "🔢",
+        title: "Where are we?",
+        story:
+            "A new Kubernetes version comes out about 3 times a year, and EKS supports each one for about 14 months. Before upgrading, check what you run and ask EKS whether anything would break.",
+        goal: "Run kubectl version, then aws eks list-insights --cluster-name my-cluster.",
+        hint: (c) => (c.memo.sawVersion ? "aws eks list-insights --cluster-name my-cluster" : "kubectl version"),
+        check: (c, r) => {
+            if (r?.verb === "version" && r.ok) c.memo.sawVersion = true;
+            return !!c.memo.sawVersion && !!r?.extra?.insights;
+        },
+        learned: "The server runs 1.30. Upgrade insights check for removed APIs, kubelet version skew and add-on compatibility before you upgrade.",
+        quiz: { question: "How many minor versions can you upgrade the EKS control plane at once?", options: ["One", "Two", "Any number"], answer: 0 },
+        solve: ["kubectl version", "aws eks list-insights --cluster-name my-cluster"],
+    },
+    {
+        id: "oldapi",
+        world: 10,
+        icon: "🦕",
+        title: "Old manifests",
+        story: "Upgrades remove old API versions. old-cronjob.yaml uses batch/v1beta1, removed back in Kubernetes 1.25. Apply it, read the error, fix the apiVersion, and apply again.",
+        goal: "Get weekly-report created from old-cronjob.yaml (change apiVersion to batch/v1).",
+        hint: (c) => (/apiVersion: batch\/v1\s*$/m.test(c.files["old-cronjob.yaml"] ?? "") ? "kubectl apply -f old-cronjob.yaml" : c.memo.oldApiFailed ? "Edit old-cronjob.yaml: change apiVersion: batch/v1beta1 to apiVersion: batch/v1, Save, then apply" : "kubectl apply -f old-cronjob.yaml"),
+        check: (c, r) => {
+            if (r?.verb === "apply" && !r.ok) c.memo.oldApiFailed = true;
+            return !!c.get("CronJob", "default", "weekly-report");
+        },
+        learned: '"no matches for kind CronJob in version batch/v1beta1". Removed APIs break old YAML, Helm charts and tools. Find them before you upgrade (upgrade insights, or tools like kubent and pluto).',
+        quiz: { question: "An API version was removed. Your old YAML…", options: ["Fails until you update its apiVersion", "Still works forever", "Is converted silently"], answer: 0 },
+        files: { "old-cronjob.yaml": OLD_CRON },
+        solve: ["kubectl apply -f old-cronjob.yaml", (c) => void c.writeFile("old-cronjob.yaml", c.files["old-cronjob.yaml"].replace("apiVersion: batch/v1beta1", "apiVersion: batch/v1")), "kubectl apply -f old-cronjob.yaml"],
+    },
+    {
+        id: "controlplane",
+        world: 10,
+        icon: "🧠",
+        title: "Upgrade the control plane",
+        story: "Control plane first, always. eksctl shows a plan, and only changes things with --approve. AWS replaces the API servers one at a time, so the cluster keeps working.",
+        goal: "Upgrade the control plane from 1.30 to 1.31.",
+        hint: (c) => (c.controlPlane.status === "UPDATING" ? "aws eks describe-cluster --name my-cluster" : "eksctl upgrade cluster --name my-cluster --version 1.31 --approve"),
+        check: (c) => c.k8sVersion === "1.31" && c.controlPlane.status === "ACTIVE",
+        learned: "The control plane is 1.31 and the nodes are still 1.30. That's fine: kubelets may be up to 3 minor versions behind the API server, but never ahead of it.",
+        quiz: { question: "Which goes first in an EKS upgrade?", options: ["The control plane", "The nodes", "The pods"], answer: 0 },
+        solve: ["eksctl upgrade cluster --name my-cluster --version 1.31 --approve", { waitFor: (c) => c.k8sVersion === "1.31" }],
+    },
+    {
+        id: "addons",
+        world: 10,
+        icon: "🧩",
+        title: "Update the add-ons",
+        story: "kube-proxy, CoreDNS and the VPC CNI ship with each Kubernetes version. eksctl get addons shows which have an update. Update the three core add-ons to the versions for 1.31.",
+        goal: "Update kube-proxy, coredns and vpc-cni to the recommended versions.",
+        hint: (c) => {
+            const next = ["kube-proxy", "coredns", "vpc-cni"].find((a) => !addonAt(c, a, c.k8sVersion));
+            return next ? `eksctl update addon --name ${next} --cluster my-cluster` : "eksctl get addons --cluster my-cluster";
+        },
+        check: (c) => c.k8sVersion === "1.31" && ["kube-proxy", "coredns", "vpc-cni"].every((a) => addonAt(c, a, "1.31")),
+        learned: "Each add-on rolled out its new image: DaemonSets one node at a time, CoreDNS like any Deployment. Your network policy setting on vpc-cni was kept.",
+        quiz: { question: "Why update kube-proxy after a control plane upgrade?", options: ["It should match the cluster's Kubernetes version", "It's free", "It deletes old pods"], answer: 0 },
+        solve: ["eksctl update addon --name kube-proxy --cluster my-cluster", "eksctl update addon --name coredns --cluster my-cluster", "eksctl update addon --name vpc-cni --cluster my-cluster"],
+    },
+    {
+        id: "nodes",
+        world: 10,
+        icon: "🔄",
+        title: "Upgrade the nodes",
+        story:
+            "Last step. The managed node group replaces nodes one by one: launch a 1.31 node, drain an old one, repeat. Your web-pdb keeps 2 web pods up the whole time. Karpenter nodes, if you have any, drift and are replaced automatically.",
+        goal: "Upgrade the workers node group to 1.31 and wait until every node runs 1.31.",
+        hint: (c) => (c.nodegroup.version === "1.31" ? "kubectl get nodes" : "eksctl upgrade nodegroup --cluster my-cluster --name workers --kubernetes-version 1.31"),
+        check: (c) => c.nodegroup.version === "1.31" && allNodesOn(c, "1.31") && !c.list("Node").some((n) => n.status._draining) && settled(c, "default", "web"),
+        learned: "Every node now runs 1.31, and web never dropped below 2 pods. Control plane, then add-ons, then nodes, one minor version at a time. You've upgraded a cluster! 🎉",
+        quiz: { question: "What protected web during the node upgrade?", options: ["Its PodDisruptionBudget", "Its LoadBalancer", "Its ConfigMap"], answer: 0 },
+        solve: ["eksctl upgrade nodegroup --cluster my-cluster --name workers --kubernetes-version 1.31", { waitFor: (c) => allNodesOn(c, "1.31") && !c.list("Node").some((n) => n.status._draining) }],
     },
 ];
 

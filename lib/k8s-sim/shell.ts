@@ -4,6 +4,7 @@
 import type { Cluster } from "./cluster";
 import { curl } from "./http";
 import { eksctl } from "./eksctl";
+import { PROFILES, aws } from "./aws";
 import { helm } from "./helm";
 import { kubectl, parseArgs, flag, type Args, type Line, type Out } from "./kubectl";
 
@@ -79,6 +80,7 @@ export const HELP: Line[] = [
     out("  Access:    kubectl create role|rolebinding ...   kubectl auth can-i list pods --as=jane -n dev"),
     out("  Nodes:     kubectl cordon|uncordon|drain <node> --ignore-daemonsets   eksctl get nodegroup"),
     out("             eksctl scale nodegroup --cluster=my-cluster --name=workers --nodes=3 [--nodes-min=1 --nodes-max=5]"),
+    out("  Network:   kubectl get networkpolicies   (enforced once enableNetworkPolicy is on in the vpc-cni add-on)"),
     out("  Health:    readinessProbe / livenessProbe in YAML   kubectl create pdb web-pdb --selector=app=web --min-available=2"),
     out("  Budgets:   kubectl create quota team-quota --hard=pods=4,requests.cpu=2 -n team-a   (LimitRange via YAML)"),
     out("  Storage:   kubectl get pvc,pv,sc   eksctl create addon --name aws-ebs-csi-driver --cluster my-cluster"),
@@ -87,6 +89,12 @@ export const HELP: Line[] = [
     out("             kubectl create cronjob nightly --image=busybox --schedule=\"*/1 * * * *\" -- sh -c \"echo hi\""),
     out("  Helm:      helm repo add|update   helm search repo   helm install|upgrade|rollback|uninstall|list|history"),
     out("  Autoscale: kubectl autoscale deployment web --min=2 --max=10 --cpu-percent=50   traffic high|low|normal"),
+    out("  AWS:       aws sts get-caller-identity   export AWS_PROFILE=priya   unset AWS_PROFILE"),
+    out("             aws eks list-access-entries --cluster-name my-cluster   aws eks create-access-entry …   aws eks associate-access-policy …"),
+    out("             aws eks create-pod-identity-association …   aws eks list-insights --cluster-name my-cluster   aws s3 ls"),
+    out("  Security:  kubectl auth whoami   kubectl get netpol   kubectl set serviceaccount deployment/<name> <sa>"),
+    out("  Upgrades:  eksctl upgrade cluster --name my-cluster --version 1.31 --approve"),
+    out("             eksctl update addon --name kube-proxy --cluster my-cluster   eksctl upgrade nodegroup --cluster my-cluster --name workers --kubernetes-version 1.31"),
     out("  Other:     clear   help"),
 ];
 
@@ -216,7 +224,22 @@ export class Shell {
                 return mk({ lines: [], file: rest[0] } as never, "touch");
             }
             case "echo":
-                return mk({ lines: [out(rest.join(" "))] }, "echo");
+                return mk({ lines: [out(rest.join(" ").replace(/\$\{?AWS_PROFILE\}?/g, c.awsProfile === "default" ? "" : c.awsProfile))] }, "echo");
+            case "export":
+            case "unset": {
+                const arg = rest[0] ?? "";
+                const [k, v] = tool === "unset" ? [arg, "default"] : arg.split("=");
+                if (k !== "AWS_PROFILE") return mk({ ok: false, lines: [err(`${tool}: only AWS_PROFILE is used in this practice shell`)] }, tool);
+                if (!PROFILES[v]) return mk({ ok: false, lines: [err(`The config profile (${v}) could not be found. Profiles: ${Object.keys(PROFILES).join(", ")}`)] }, tool);
+                c.awsProfile = v;
+                c.touch();
+                return mk({ lines: [], extra: { profile: v } }, tool);
+            }
+            case "aws": {
+                const o = aws(c, rest);
+                if (o.ok) c.tick();
+                return mk({ lines: o.lines, ok: o.ok, verb: o.verb, extra: o.extra, resource: "aws" }, o.verb);
+            }
             case "vi":
             case "vim":
             case "nano":

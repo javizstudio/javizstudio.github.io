@@ -76,6 +76,7 @@ export default function EksCaptain() {
     const [highlight, setHighlight] = useState<Highlight | null>(null);
     const [saved, setSaved] = useState<Saved | null>(null);
     const [busy, setBusy] = useState(false);
+    const [showOutline, setShowOutline] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const termRef = useRef<HTMLDivElement>(null);
     const hlTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -372,6 +373,9 @@ export default function EksCaptain() {
                         ))}
                     </select>
                 </label>
+                <button type="button" onClick={() => setShowOutline(true)} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
+                    📚 Outline
+                </button>
                 <span className="text-base font-semibold" title="Your rank">
                     {rank.icon} {rank.title}
                 </span>
@@ -379,6 +383,18 @@ export default function EksCaptain() {
                     ⭐ {stars + quizStars}/{maxStars}
                 </span>
             </div>
+
+            {showOutline && (
+                <Outline
+                    step={step}
+                    busy={busy}
+                    onClose={() => setShowOutline(false)}
+                    onJump={(w) => {
+                        setShowOutline(false);
+                        jumpTo(worldStart(w), { step: 0, stars, quizStars });
+                    }}
+                />
+            )}
 
             {saved && (
                 <div className="card-pop mb-3 flex flex-wrap items-center gap-3 p-3">
@@ -470,7 +486,8 @@ export default function EksCaptain() {
                             <span className="size-3 rounded-full bg-[#fbbf24]" />
                             <span className="size-3 rounded-full bg-[#4ade80]" />
                             <span className="ml-2 font-mono text-sm text-[#94a3b8]">
-                                captain@my-cluster <span className="text-[#7dd3fc]">({c.currentNamespace})</span>
+                                {c.awsProfile === "default" ? "captain" : c.awsProfile}@my-cluster <span className="text-[#7dd3fc]">({c.currentNamespace})</span>
+                                {c.awsProfile !== "default" && <span className="ml-2 rounded bg-[#f59e0b] px-1.5 text-[#0f172a]">AWS_PROFILE={c.awsProfile}</span>}
                             </span>
                         </div>
                         <div ref={termRef} onClick={() => inputRef.current?.focus()} className="min-h-0 max-h-[26rem] flex-1 overflow-y-auto p-4 font-mono text-[13px] leading-relaxed lg:max-h-none">
@@ -650,6 +667,62 @@ export default function EksCaptain() {
     );
 }
 
+// ---------- Course outline ----------
+function Outline({ step, busy, onClose, onJump }: { step: number; busy: boolean; onClose: () => void; onJump: (world: number) => void }) {
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [onClose]);
+    const current = missions[step]?.world ?? 0;
+    return (
+        <div role="dialog" aria-modal="true" aria-label="Course outline" className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4" onClick={onClose}>
+            <div className="card-pop my-6 w-full max-w-3xl p-5" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between gap-3">
+                    <h2 className="text-2xl font-bold">📚 Course outline</h2>
+                    <button type="button" onClick={onClose} className="rounded-full border-2 border-border px-3 py-1 text-sm font-semibold hover:bg-accent" aria-label="Close outline">
+                        ✕ Close
+                    </button>
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">
+                    {WORLDS.length} worlds, {missions.length} missions. You&apos;re on mission {step + 1}. Starting a world rebuilds the cluster as if you&apos;d finished the worlds before it.
+                </p>
+                <ol className="mt-4 space-y-4">
+                    {WORLDS.map((w, wi) => {
+                        const list = missions.map((m, i) => ({ m, i })).filter(({ m }) => m.world === wi);
+                        const doneCount = list.filter(({ i }) => i < step).length;
+                        return (
+                            <li key={w.title} className={`rounded-2xl border-2 p-4 ${wi === current ? "border-primary" : "border-border"}`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 className="text-lg font-bold">
+                                        {w.icon} World {wi + 1}: {w.title}
+                                    </h3>
+                                    <div className="flex items-center gap-2 text-sm">
+                                        <span className="text-muted-foreground">
+                                            {doneCount}/{list.length} done
+                                        </span>
+                                        <button type="button" disabled={busy} onClick={() => onJump(wi)} className="rounded-full bg-primary px-3 py-1 font-semibold text-primary-foreground disabled:opacity-50">
+                                            {wi === current ? "Restart world" : "Start world"}
+                                        </button>
+                                    </div>
+                                </div>
+                                <p className="mt-1 text-sm text-muted-foreground">{w.summary}</p>
+                                <ol className="mt-2 grid gap-1 sm:grid-cols-2">
+                                    {list.map(({ m, i }) => (
+                                        <li key={m.id} className={`rounded-lg px-2 py-1 text-sm ${i === step ? "bg-sunny/40 font-semibold" : ""}`} title={m.goal}>
+                                            <span aria-hidden="true">{i < step ? "✅" : i === step ? "👉" : "⬜"}</span> {i + 1}. {m.icon} {m.title}
+                                        </li>
+                                    ))}
+                                </ol>
+                            </li>
+                        );
+                    })}
+                </ol>
+            </div>
+        </div>
+    );
+}
+
 // ---------- Live cluster picture ----------
 const shortNode = (n: string) => n.replace(".ec2.internal", "");
 const nsPrefix = (o: Obj) => (o.metadata.namespace && o.metadata.namespace !== "default" ? `${o.metadata.namespace}/` : "");
@@ -686,6 +759,7 @@ function ClusterView({
     // Helm keeps its release history in Secrets: hide those, they're noise here
     const secrets = c.list("Secret").filter((x) => visible(x) && x.type !== "helm.sh/release.v1");
     const claims = c.list("PersistentVolumeClaim").filter(visible);
+    const netpols = c.list("NetworkPolicy").filter(visible);
     const userNs = c.list("Namespace").filter((n) => !SYSTEM_NS.has(n.metadata.name)).map((n) => n.metadata.name);
 
     // Rough AWS price per hour: EKS control plane + EC2 + load balancers
@@ -699,7 +773,10 @@ function ClusterView({
     return (
         <section aria-label="Live view of your cluster" className="flex min-h-80 flex-1 flex-col overflow-y-auto rounded-3xl border-4 border-[oklch(0.45_0.1_245)] bg-[linear-gradient(180deg,#0d3b6e,#0a5c7a)] p-4 text-white">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-bold">☁ AWS us-east-1 · EKS “{c.clusterName}”</h2>
+                <h2 className="text-lg font-bold">
+                    ☁ AWS us-east-1 · EKS “{c.clusterName}” · v{c.k8sVersion}
+                    {c.controlPlane.status === "UPDATING" && <span className="ml-2 animate-pulse rounded-full bg-[#fde68a] px-2 text-sm text-[#1e293b]">⬆ upgrading to {c.controlPlane.target}</span>}
+                </h2>
                 <span className="rounded-full bg-white/15 px-3 py-0.5 text-sm font-semibold" title="Rough price of everything running now">
                     💰 ${cost.toFixed(2)}/hour
                 </span>
@@ -816,7 +893,7 @@ function ClusterView({
             )}
 
             {/* Config and storage */}
-            {configMaps.length + secrets.length + claims.length > 0 && (
+            {configMaps.length + secrets.length + claims.length + netpols.length > 0 && (
                 <div className="mt-3">
                     <p className="text-sm font-bold opacity-90">🔐 Config & storage</p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
@@ -828,6 +905,17 @@ function ClusterView({
                         {secrets.map((x) => (
                             <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title={`Keys: ${Object.keys(x.data ?? {}).join(", ")} (values hidden)`}>
                                 🔑 Secret <strong>{nsPrefix(x)}{x.metadata.name}</strong> · {Object.keys(x.data ?? {}).join(", ") || "empty"} = ••••
+                            </span>
+                        ))}
+                        {netpols.map((x) => (
+                            <span
+                                key={x.metadata.uid}
+                                className={`rounded-xl px-2.5 py-1 ${c.networkPolicyEnabled ? "bg-white/15" : "border-2 border-dashed border-white/50 opacity-80"}`}
+                                title={c.networkPolicyEnabled ? "Enforced by the VPC CNI" : "Stored, but not enforced: enableNetworkPolicy is off in the vpc-cni add-on"}
+                            >
+                                🧱 <strong>{nsPrefix(x)}{x.metadata.name}</strong>{" "}
+                                {Object.entries(x.spec.podSelector?.matchLabels ?? {}).map(([k, v]) => `${k}=${v}`).join(",") || "all pods"}
+                                {!c.networkPolicyEnabled && <span className="text-[#fde68a]"> · not enforced</span>}
                             </span>
                         ))}
                         {claims.map((x) => {

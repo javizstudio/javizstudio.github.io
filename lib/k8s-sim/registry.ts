@@ -43,6 +43,8 @@ const REPOS: Record<string, Repo> = {
     "eks/coredns": { tags: anyVersion, behavior: "ok" },
     "ebs-csi-driver/aws-ebs-csi-driver": { tags: anyVersion, behavior: "ok" },
     "eks/eks-pod-identity-agent": { tags: anyVersion, behavior: "ok" },
+    // The AWS CLI image: a toolbox, it runs its command and exits
+    "amazon/aws-cli": { tags: anyVersion, behavior: "exits" },
 };
 
 /** Registry hosts are ignored: "public.ecr.aws/eks/foo" and "eks/foo" are the same repo here. */

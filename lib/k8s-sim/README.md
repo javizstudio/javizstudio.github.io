@@ -21,7 +21,9 @@ It is a teaching model, not real Kubernetes, but it follows the real control loo
 | `volumes.ts` | StorageClasses, PVCs, EBS PersistentVolumes (zones, WaitForFirstConsumer, Multi-Attach), files inside pods |
 | `workloads.ts` | StatefulSets, Jobs, CronJobs, and how a busybox command runs over time |
 | `podshell.ts` | Commands inside a pod for `kubectl exec`: `echo >`, `cat`, `ls`, `env`, `df`, `curl` |
-| `eksctl.ts` | Node groups and EKS add-ons (`eksctl create addon`) |
+| `eksctl.ts` | Node groups, EKS add-ons, cluster and node group upgrades |
+| `aws.ts` | IAM profiles, EKS access entries and policies, Pod Identity, S3, versions and upgrade insights, the `aws` command |
+| `network.ts` | NetworkPolicy, enforced once the VPC CNI has `enableNetworkPolicy` on |
 
 ## Using it
 

@@ -18,6 +18,7 @@ import {
 } from "./model";
 import { INSTANCE_TYPES, ZONES, allocatable, instanceType } from "./registry";
 import { runControllers } from "./controllers";
+import { KUBELET, initialAccessEntries, type AccessEntry, type PodIdentityAssociation } from "./aws";
 
 export type SimEvent = {
     ns: string;
@@ -69,7 +70,7 @@ export function quotaUsage(c: Cluster, ns: string): Record<string, number> {
     return total;
 }
 
-export type NodeGroup = { name: string; min: number; max: number; desired: number; instanceType: string };
+export type NodeGroup = { name: string; min: number; max: number; desired: number; instanceType: string; version: string };
 
 /** Seconds of simulated time that pass in one tick() */
 export const TICK_SECONDS = 5;
@@ -95,7 +96,16 @@ export class Cluster {
         { name: "kube-proxy", version: "v1.30.0-eksbuild.3" },
         { name: "vpc-cni", version: "v1.18.3-eksbuild.1" },
     ];
-    nodegroup: NodeGroup = { name: "workers", min: 1, max: 5, desired: 2, instanceType: "t3.medium" };
+    nodegroup: NodeGroup = { name: "workers", min: 1, max: 5, desired: 2, instanceType: "t3.medium", version: "1.30" };
+    /** Kubernetes version of the control plane */
+    k8sVersion = "1.30";
+    controlPlane: { status: "ACTIVE" | "UPDATING"; target?: string; readyAt?: number } = { status: "ACTIVE" };
+    /** AWS CLI profile in use (export AWS_PROFILE=...) */
+    awsProfile = "default";
+    accessEntries: AccessEntry[] = initialAccessEntries();
+    podIdentity: PodIdentityAssociation[] = [];
+    /** The VPC CNI only enforces NetworkPolicies once this is turned on */
+    networkPolicyEnabled = false;
     clusterName = "my-cluster";
     /** kubectl's current namespace (kubectl config set-context --current --namespace=...) */
     currentNamespace = "default";
@@ -298,8 +308,22 @@ export class Cluster {
                 }
                 o.spec.restartPolicy = o.spec.restartPolicy ?? "Always";
                 if (!existing) {
+                    const sa = o.spec.serviceAccountName;
+                    if (sa && sa !== "default" && !this.get("ServiceAccount", o.metadata.namespace, sa)) {
+                        throw new KubeError(`pods "${o.metadata.name}" is forbidden: error looking up service account ${o.metadata.namespace}/${sa}: serviceaccount "${sa}" not found`, "Forbidden");
+                    }
                     this.applyLimitRanges(o);
                     this.checkQuota(o);
+                    // EKS Pod Identity: pods whose ServiceAccount has an association get credentials injected
+                    if (this.podIdentity.some((a) => a.namespace === o.metadata.namespace && a.serviceAccount === (sa ?? "default"))) {
+                        for (const ctr of o.spec.containers) {
+                            ctr.env = [
+                                ...(ctr.env ?? []).filter((e: any) => !e.name.startsWith("AWS_CONTAINER_")),
+                                { name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", value: "http://169.254.170.23/v1/credentials" },
+                                { name: "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", value: "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token" },
+                            ];
+                        }
+                    }
                 }
                 o.status = existing?.status ?? { phase: "Pending" };
                 break;
@@ -319,6 +343,12 @@ export class Cluster {
                     if (!/^\d+(\.\d+)?(m|[KMGT]i?)?$/.test(String(v))) invalid(`spec.hard[${k}]`, `Invalid value: "${v}"`);
                 }
                 o.status = existing?.status ?? {};
+                break;
+            }
+            case "NetworkPolicy": {
+                const s = o.spec ?? (o.spec = {});
+                if (!s.podSelector) invalid("spec.podSelector", "Required value");
+                s.policyTypes = s.policyTypes ?? ["Ingress", ...(s.egress ? ["Egress"] : [])];
                 break;
             }
             case "PersistentVolumeClaim": {
@@ -570,7 +600,7 @@ export class Cluster {
         }
     }
 
-    addNode(opts: { type: string; labels?: Record<string, string>; taints?: any[]; ready?: boolean; readyAfter?: number; zone?: string }): Obj {
+    addNode(opts: { type: string; labels?: Record<string, string>; taints?: any[]; ready?: boolean; readyAfter?: number; zone?: string; version?: string }): Obj {
         const t = instanceType(opts.type) ?? INSTANCE_TYPES[0];
         const alloc = allocatable(t);
         const name = this.nodeName();
@@ -597,7 +627,7 @@ export class Cluster {
                 capacity: { cpu: String(t.vcpu), memory: `${t.memGiB * 1024}Mi`, pods: String(t.maxPods) },
                 allocatable: { cpu: `${alloc.cpu}m`, memory: `${alloc.memory}Mi`, pods: String(t.maxPods) },
                 addresses: [{ type: "InternalIP", address: name.replace(/^ip-/, "").replace(".ec2.internal", "").replace(/-/g, ".") }],
-                nodeInfo: { kubeletVersion: "v1.30.4-eks-a737599", osImage: "Amazon Linux 2023", containerRuntimeVersion: "containerd://1.7.20" },
+                nodeInfo: { kubeletVersion: KUBELET[opts.version ?? this.k8sVersion], osImage: "Amazon Linux 2023", containerRuntimeVersion: "containerd://1.7.20" },
                 conditions: [{ type: "Ready", status: opts.ready ? "True" : "False", reason: opts.ready ? "KubeletReady" : "KubeletNotReady" }],
                 _readyAt: this.now + (opts.readyAfter ?? 2) * TICK_SECONDS,
             },
@@ -697,6 +727,6 @@ export class Cluster {
 
     addGroupNode(ready = false): Obj {
         const ng = this.nodegroup;
-        return this.addNode({ type: ng.instanceType, labels: { "eks.amazonaws.com/nodegroup": ng.name, "eks.amazonaws.com/capacityType": "ON_DEMAND" }, ready });
+        return this.addNode({ type: ng.instanceType, labels: { "eks.amazonaws.com/nodegroup": ng.name, "eks.amazonaws.com/capacityType": "ON_DEMAND" }, ready, version: ng.version });
     }
 }
