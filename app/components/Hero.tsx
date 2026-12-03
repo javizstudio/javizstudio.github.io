@@ -1,37 +1,55 @@
+import Link from "next/link";
+
+const features = [
+    { icon: "🎬", label: "Watch algorithms come alive" },
+    { icon: "🧪", label: "Experiment with code" },
+    { icon: "🏆", label: "Level up your skills" },
+];
+
 export default function Hero() {
     return (
-        <section className="pt-32 pb-20 px-4 sm:px-6">
-            <div className="max-w-4xl mx-auto text-center">
-                {/* Eyebrow / tag */}
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-sm font-medium mb-6">
-                    <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                    Now with interactive visualisations
+        <section className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-16">
+            <div className="max-w-3xl mx-auto text-center">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-sm font-medium mb-6">
+                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    Built for curious minds
                 </div>
 
-                {/* Main headline */}
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-gray-900 tracking-tight mb-6">
-                    Learn algorithms through{" "}
-                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-purple-600">
-                        visual storytelling
+                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight mb-6">
+                    <span className="animate-float inline-block mr-2">🚀</span>
+                    See code{" "}
+                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400">
+                        in action
                     </span>
                 </h1>
 
-                {/* Subtitle */}
-                <p className="text-lg sm:text-xl text-gray-600 max-w-2xl mx-auto mb-10 leading-relaxed">
-                    Interactive tutorials that show you how sorting, searching, and graph
-                    algorithms work — step by step, with code and visualisations side by side.
+                <p className="text-lg text-muted-foreground max-w-xl mx-auto mb-10 leading-relaxed">
+                    A visual playground where algorithms become animations.
+                    Sort, search, and explore — step by step, at your own pace.
                 </p>
 
-                {/* CTA button */}
-                <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                    <a
-                        href="/blog"
-                        className="px-8 py-3 bg-gray-900 text-white rounded-full font-medium hover:bg-gray-700 transition-colors shadow-lg shadow-gray-900/20"
-                    > Start Reading </a>
-                    <a
+                <div className="flex flex-col sm:flex-row gap-3 justify-center mb-14">
+                    <Link
+                        href="/playground"
+                        className="px-7 py-3 rounded-full font-semibold text-sm bg-gradient-to-r from-indigo-500 to-purple-500 text-white shadow-md shadow-purple-500/15 hover:shadow-purple-500/25 transition-shadow"
+                    >
+                        🎮 Start Playing
+                    </Link>
+                    <Link
                         href="/algorithms"
-                        className="px-8 py-3 border-gray-300 border text-gray-700 rounded-full font-medium hover:border-gray-400 hover:bg-gray-50 transition-colors"
-                    > Try the visualizer </a>
+                        className="px-7 py-3 rounded-full font-semibold text-sm border border-border bg-card hover:bg-accent transition-colors"
+                    >
+                        🧩 Explore Algorithms
+                    </Link>
+                </div>
+
+                <div className="flex flex-wrap justify-center gap-6">
+                    {features.map((f) => (
+                        <div key={f.label} className="flex items-center gap-2 text-sm text-muted-foreground">
+                            <span className="text-lg">{f.icon}</span>
+                            {f.label}
+                        </div>
+                    ))}
                 </div>
             </div>
         </section>

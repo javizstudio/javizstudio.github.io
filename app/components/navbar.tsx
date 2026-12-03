@@ -1,68 +1,87 @@
 "use client";
+
 import Link from "next/link";
-import { Menu, X } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { Menu } from "lucide-react";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { cn } from "@/lib/utils";
 
 const links = [
-    { href: "/", label: "Home" },
-    { href: "/algorithms", label: "Algorithms" },
-    { href: "/playground", label: "Playground" },
-    { href: "/blog", label: "Blog" },
-    { href: "/about", label: "About" },
-]
+    { href: "/", label: "Home", icon: "🏠" },
+    { href: "/algorithms", label: "Algorithms", icon: "🧩" },
+    { href: "/playground", label: "Playground", icon: "🎮" },
+    { href: "/blog", label: "Blog", icon: "📝" },
+    { href: "/about", label: "About", icon: "👋" },
+];
 
 export default function Navbar() {
+    const pathname = usePathname();
     const [open, setOpen] = useState(false);
 
     return (
-        <nav className={"flex gap-6 items-center px-6 py-4 border-b sticky top-0 bg-white"}>
-            <span className={"text-lg font-bold"}>Javiz Home</span>
+        <nav className="sticky top-0 z-50 flex items-center h-14 px-6 bg-background/70 backdrop-blur-lg border-b border-border/30">
+            <Link href="/" className="flex items-center gap-2 group">
+                <span className="text-xl group-hover:animate-wiggle">⚡</span>
+                <span className="font-bold text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400">
+                    Javiz
+                </span>
+            </Link>
 
-            {/*desktop link*/}
-            <div className={"ml-auto gap-6 hidden md:flex"}>
-                {/*<Link className={"text-sm text-gray-600 transition-colors hover:text-black"}
-                    href="/">Home</Link>
-                <Link className={"text-sm text-gray-600 transition-colors hover:text-black"}
-                    href="/algorithms">Algorithms</Link>
-                <Link className={"text-sm text-gray-600 transition-colors hover:text-black"}
-                    href="/blog">Blog</Link>
-                <Link className={"text-sm text-gray-600 transition-colors hover:text-black"}
-                    href="/about">About</Link>*/}
-                {links.map((link) => (
-                    <Link className={"text-sm text-gray-600 transition-colors hover:text-black"}
-                        key={link.href} href={link.href}>
-                        {link.label}
+            {/* Desktop */}
+            <div className="ml-auto hidden md:flex items-center gap-0.5">
+                {links.map((l) => (
+                    <Link
+                        key={l.href}
+                        href={l.href}
+                        className={cn(
+                            "relative px-3 py-1.5 text-xs rounded-full transition-all text-muted-foreground hover:text-foreground hover:bg-accent",
+                            pathname === l.href &&
+                                "text-primary font-semibold bg-primary/10"
+                        )}
+                    >
+                        <span className="mr-1">{l.icon}</span>
+                        {l.label}
                     </Link>
                 ))}
+                <div className="ml-3 pl-3 border-l border-border/40">
+                    <ThemeToggle />
+                </div>
             </div>
 
-            <div className={"relative ml-auto md:hidden"}>
-                {/*Mobile links*/}
-                <button
-                    className={"ml-auto md:hidden"}
-                    aria-label="Open Menu"
-                    onClick={() => setOpen(!open)}
-                >
-                    {open ? <X className={"h-5 w-5"} /> : <Menu className={"h-5 w-5"} />}
-                </button>
-
-                {/* Mobile dropwown menu */}
-                {
-                    open && (
-                        <div className="absolute top-full right-0 mt-2 w-48 bg-white border rounded shadow-lg flex flex-col gap-2 p-4 z-50">
-                            {links.map((link) => (
+            {/* Mobile */}
+            <div className="ml-auto flex items-center gap-2 md:hidden">
+                <ThemeToggle />
+                <Sheet open={open} onOpenChange={setOpen}>
+                    <SheetTrigger
+                        render={<Button variant="ghost" size="icon-sm" />}
+                    >
+                        <Menu className="size-4" />
+                        <span className="sr-only">Menu</span>
+                    </SheetTrigger>
+                    <SheetContent side="right" className="w-60">
+                        <SheetTitle className="sr-only">Navigation</SheetTitle>
+                        <nav className="flex flex-col gap-1 pt-4">
+                            {links.map((l) => (
                                 <Link
-                                    key={link.href}
-                                    href={link.href}
-                                    className="text-sm text-gray-600 hover:text-black transition-colors"
+                                    key={l.href}
+                                    href={l.href}
+                                    onClick={() => setOpen(false)}
+                                    className={cn(
+                                        "flex items-center gap-2 px-3 py-2.5 text-sm rounded-lg text-muted-foreground transition-colors hover:text-foreground hover:bg-accent",
+                                        pathname === l.href && "text-primary font-medium bg-primary/10"
+                                    )}
                                 >
-                                    {link.label}
+                                    <span>{l.icon}</span>
+                                    {l.label}
                                 </Link>
                             ))}
-                        </div>
-                    )
-                }
+                        </nav>
+                    </SheetContent>
+                </Sheet>
             </div>
-        </nav >
-    )
+        </nav>
+    );
 }
