@@ -1,56 +1,73 @@
 import Link from "next/link";
 
 const features = [
-    { icon: "🎬", label: "Watch algorithms come alive" },
-    { icon: "🧪", label: "Experiment with code" },
-    { icon: "🏆", label: "Level up your skills" },
+    { icon: "🎬", label: "Watch code come alive", bg: "bg-sky/30" },
+    { icon: "🧪", label: "Experiment and tinker", bg: "bg-mint/30" },
+    { icon: "🏆", label: "Level up and earn stars", bg: "bg-sunny/40" },
+];
+
+// Decorative floating shapes (hidden from screen readers)
+const bubbles = [
+    { emoji: "⭐", cls: "top-[12%] left-[8%] text-4xl", delay: "0s" },
+    { emoji: "🧩", cls: "top-[22%] right-[10%] text-5xl", delay: "1s" },
+    { emoji: "💡", cls: "bottom-[18%] left-[12%] text-4xl", delay: "2s" },
+    { emoji: "🔮", cls: "bottom-[14%] right-[14%] text-4xl", delay: "0.5s" },
 ];
 
 export default function Hero() {
     return (
-        <section className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-16">
-            <div className="max-w-3xl mx-auto text-center">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-sm font-medium mb-6">
-                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-                    Built for curious minds
+        <section className="relative flex-1 flex flex-col items-center justify-center overflow-hidden px-4 sm:px-6 py-16">
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+                {bubbles.map((b) => (
+                    <span
+                        key={b.emoji}
+                        className={`absolute animate-bob opacity-80 ${b.cls}`}
+                        style={{ animationDelay: b.delay }}
+                    >
+                        {b.emoji}
+                    </span>
+                ))}
+            </div>
+
+            <div className="relative max-w-3xl mx-auto text-center">
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-sunny text-[oklch(0.27_0.06_285)] text-sm font-bold mb-6 shadow-sm">
+                    <span aria-hidden="true">✨</span>
+                    Made for curious kids
                 </div>
 
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight mb-6">
-                    <span className="animate-float inline-block mr-2">🚀</span>
-                    See code{" "}
-                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400">
-                        in action
+                <h1 className="text-5xl sm:text-6xl lg:text-7xl font-bold mb-6 leading-tight">
+                    <span aria-hidden="true" className="animate-float inline-block mr-2">🚀</span>
+                    Let&apos;s play with{" "}
+                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary via-grape to-coral">
+                        code!
                     </span>
                 </h1>
 
-                <p className="text-lg text-muted-foreground max-w-xl mx-auto mb-10 leading-relaxed">
-                    A visual playground where algorithms become animations.
-                    Sort, search, and explore — step by step, at your own pace.
+                <p className="text-xl text-muted-foreground max-w-xl mx-auto mb-10">
+                    Watch sorting and searching turn into fun animations. Press play,
+                    poke around, and see what happens!
                 </p>
 
-                <div className="flex flex-col sm:flex-row gap-3 justify-center mb-14">
-                    <Link
-                        href="/playground"
-                        className="px-7 py-3 rounded-full font-semibold text-sm bg-gradient-to-r from-indigo-500 to-purple-500 text-white shadow-md shadow-purple-500/15 hover:shadow-purple-500/25 transition-shadow"
-                    >
-                        🎮 Start Playing
+                <div className="flex flex-col sm:flex-row gap-5 justify-center mb-14">
+                    <Link href="/playground" className="btn-chunky btn-chunky-primary">
+                        <span aria-hidden="true">🎮</span> Start Playing
                     </Link>
-                    <Link
-                        href="/algorithms"
-                        className="px-7 py-3 rounded-full font-semibold text-sm border border-border bg-card hover:bg-accent transition-colors"
-                    >
-                        🧩 Explore Algorithms
+                    <Link href="/algorithms" className="btn-chunky btn-chunky-sunny">
+                        <span aria-hidden="true">🧩</span> Explore Puzzles
                     </Link>
                 </div>
 
-                <div className="flex flex-wrap justify-center gap-6">
+                <ul className="flex flex-wrap justify-center gap-4">
                     {features.map((f) => (
-                        <div key={f.label} className="flex items-center gap-2 text-sm text-muted-foreground">
-                            <span className="text-lg">{f.icon}</span>
+                        <li
+                            key={f.label}
+                            className={`flex items-center gap-2 rounded-full px-5 py-2.5 text-base font-semibold ${f.bg}`}
+                        >
+                            <span aria-hidden="true" className="text-2xl">{f.icon}</span>
                             {f.label}
-                        </div>
+                        </li>
                     ))}
-                </div>
+                </ul>
             </div>
         </section>
     );

@@ -11,7 +11,7 @@ const activities = [
         title: "Typing Shark",
         description: "Type fast to catch words before the shark escapes!",
         tag: "Typing",
-        color: "from-blue-500/5 to-cyan-500/5 border-blue-400/15",
+        edge: "oklch(0.78 0.12 235)",
     },
 ];
 
@@ -25,46 +25,51 @@ export default function PlaygroundHub() {
     );
 
     return (
-        <div className="flex-1 px-6 py-12">
+        <div className="flex-1 px-4 sm:px-6 py-12">
             <div className="max-w-4xl mx-auto">
                 <div className="mb-8">
-                    <h1 className="text-3xl font-extrabold mb-1">
-                        🎮 Playground
+                    <h1 className="text-4xl sm:text-5xl font-bold mb-2">
+                        <span aria-hidden="true">🎮</span> Playground
                     </h1>
-                    <p className="text-muted-foreground">Games and tools to sharpen your skills.</p>
+                    <p className="text-lg text-muted-foreground">
+                        Pick a game and have fun while you learn!
+                    </p>
                 </div>
 
-                <div className="relative max-w-sm mb-8">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+                <div className="relative max-w-md mb-10">
+                    <Search aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 size-5 text-muted-foreground" />
+                    <label htmlFor="activity-search" className="sr-only">Search activities</label>
                     <input
-                        type="text"
-                        placeholder="Search activities..."
+                        id="activity-search"
+                        type="search"
+                        placeholder="Search games..."
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        className="w-full pl-9 pr-4 py-2 rounded-full border bg-card text-sm outline-none focus:ring-2 focus:ring-primary/50 transition-shadow"
+                        className="w-full h-12 pl-12 pr-5 rounded-full border-2 bg-card text-base outline-none focus:border-primary transition-colors"
                     />
                 </div>
 
                 {filtered.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        🔍 No activities found. Try a different search!
+                    <p className="text-lg text-muted-foreground">
+                        🔍 Nothing found. Try a different word!
                     </p>
                 ) : (
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                         {filtered.map((a) => (
                             <Link
                                 key={a.href}
                                 href={a.href}
-                                className={`group rounded-2xl border bg-gradient-to-br ${a.color} p-6 transition-all hover:shadow-lg hover:-translate-y-0.5`}
+                                className="card-pop group p-6 block"
+                                style={{ "--card-edge": a.edge } as React.CSSProperties}
                             >
-                                <span className="text-4xl block mb-3 group-hover:animate-wiggle">{a.icon}</span>
-                                <h2 className="text-base font-bold group-hover:text-primary transition-colors">
+                                <span aria-hidden="true" className="text-6xl block mb-3 group-hover:animate-wiggle">{a.icon}</span>
+                                <h2 className="text-2xl font-bold group-hover:text-primary transition-colors">
                                     {a.title}
                                 </h2>
-                                <p className="mt-1 text-sm text-muted-foreground leading-relaxed">
+                                <p className="mt-1 text-base text-muted-foreground">
                                     {a.description}
                                 </p>
-                                <span className="mt-3 inline-block text-xs font-medium text-primary bg-primary/10 rounded-full px-2.5 py-0.5">
+                                <span className="mt-4 inline-block text-sm font-bold bg-sky/40 rounded-full px-3 py-1">
                                     {a.tag}
                                 </span>
                             </Link>

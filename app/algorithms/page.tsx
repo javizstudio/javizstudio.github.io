@@ -1,40 +1,41 @@
-import Link from "next/link";
-
 export const metadata = { title: "Algorithms — Javiz" };
 
 const categories = [
-    { icon: "📊", title: "Sorting", desc: "Bubble, merge, quick sort and more", soon: false },
-    { icon: "🔍", title: "Searching", desc: "Binary search, BFS, DFS", soon: true },
-    { icon: "🌳", title: "Trees & Graphs", desc: "Traversals, shortest paths", soon: true },
-    { icon: "🧮", title: "Dynamic Programming", desc: "Memoization, tabulation", soon: true },
+    { icon: "📊", title: "Sorting", desc: "Line things up! Bubble, merge, quick sort and more.", soon: false, edge: "oklch(0.78 0.12 235)" },
+    { icon: "🔍", title: "Searching", desc: "Hunt for hidden treasure with binary search, BFS and DFS.", soon: true, edge: "oklch(0.8 0.15 165)" },
+    { icon: "🌳", title: "Trees & Graphs", desc: "Explore maps and find the shortest path.", soon: true, edge: "oklch(0.72 0.18 30)" },
+    { icon: "🧮", title: "Dynamic Programming", desc: "Remember answers so you never repeat work.", soon: true, edge: "oklch(0.87 0.17 95)" },
 ];
 
 export default function AlgorithmsPage() {
     return (
-        <div className="flex-1 px-6 py-12">
+        <div className="flex-1 px-4 sm:px-6 py-12">
             <div className="max-w-4xl mx-auto">
-                <h1 className="text-3xl font-extrabold mb-1">🧩 Algorithms</h1>
-                <p className="text-muted-foreground mb-8">
-                    Watch how algorithms work, step by step.
+                <h1 className="text-4xl sm:text-5xl font-bold mb-2">
+                    <span aria-hidden="true">🧩</span> Puzzles &amp; Algorithms
+                </h1>
+                <p className="text-lg text-muted-foreground mb-10">
+                    Pick a topic and watch how it works, one step at a time.
                 </p>
 
-                <div className="grid gap-4 sm:grid-cols-2">
+                <ul className="grid gap-6 sm:grid-cols-2">
                     {categories.map((c) => (
-                        <div
+                        <li
                             key={c.title}
-                            className="relative rounded-2xl border bg-card p-6 transition-all hover:shadow-md"
+                            className={`card-pop relative p-6 ${c.soon ? "opacity-80" : ""}`}
+                            style={{ "--card-edge": c.edge } as React.CSSProperties}
                         >
-                            <span className="text-3xl">{c.icon}</span>
-                            <h2 className="mt-2 text-base font-bold">{c.title}</h2>
-                            <p className="mt-1 text-sm text-muted-foreground">{c.desc}</p>
+                            <span aria-hidden="true" className="text-5xl">{c.icon}</span>
+                            <h2 className="mt-3 text-2xl font-bold">{c.title}</h2>
+                            <p className="mt-1 text-base text-muted-foreground">{c.desc}</p>
                             {c.soon && (
-                                <span className="absolute top-4 right-4 text-xs font-medium text-muted-foreground bg-muted rounded-full px-2 py-0.5">
+                                <span className="absolute top-4 right-4 text-sm font-bold bg-sunny text-[oklch(0.27_0.06_285)] rounded-full px-3 py-1">
                                     Coming soon
                                 </span>
                             )}
-                        </div>
+                        </li>
                     ))}
-                </div>
+                </ul>
             </div>
         </div>
     );
