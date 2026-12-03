@@ -69,8 +69,45 @@ function playTone(freq, duration, type, vol) {
   } catch(e) {}
 }
 
+// Short electric crackle: filtered noise burst + falling buzz
+let zapNoiseBuf = null;
+function playZap(big) {
+  try {
+    const ctx = ensureAudio();
+    const v = (big ? 0.22 : 0.1) * (settings.sfxVol / 100);
+    if (v <= 0) return;
+    const dur = big ? 0.25 : 0.08;
+    if (!zapNoiseBuf) {
+      zapNoiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.3), ctx.sampleRate);
+      const d = zapNoiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const t = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = zapNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = big ? 1800 : 3200; bp.Q.value = 0.9;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(v, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    noise.connect(bp).connect(ng).connect(ctx.destination);
+    noise.start(t); noise.stop(t + dur);
+
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(big ? 900 : 1400, t);
+    osc.frequency.exponentialRampToValueAtTime(big ? 80 : 400, t + dur);
+    og.gain.setValueAtTime(v * 0.35, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(og).connect(ctx.destination);
+    osc.start(t); osc.stop(t + dur);
+  } catch(e) {}
+}
+
 const sfx = {
-  keyCorrect()  { playTone(880, 0.06, 'sine', 0.08); },
+  keyCorrect()  { playZap(false); },
+  sharkFried()  { playZap(true); },
   wordComplete(){ playTone(523, 0.08, 'sine', 0.18); setTimeout(() => playTone(784, 0.12, 'sine', 0.18), 80); },
   wrong()       { playTone(200, 0.15, 'square', 0.12); },
   loseLife()    { playTone(150, 0.3, 'sawtooth', 0.15); setTimeout(() => playTone(120, 0.3, 'sawtooth', 0.12), 150); },
@@ -211,6 +248,7 @@ function goToMenu() { stopGame(); show('menu-screen'); }
 function startGame(levelNum) {
   initState(levelNum);
   show('game-screen');
+  measureOcean(); // the ocean has real size only once the game screen is visible
   document.getElementById('words-container').innerHTML = '';
   updateHUD(); spawnBubbles();
 
@@ -243,19 +281,55 @@ function gameLoop() {
 }
 
 function moveWords() {
-  const ocean = document.getElementById('ocean');
-  const oceanW = ocean.clientWidth;
+  // Cached size: reading clientWidth every frame forces a layout pass
+  const oceanW = oceanSize.w;
   const now = Date.now();
   state.words.forEach(w => {
     const elapsed = (now - w.spawnTime) / 1000;
-    w.x = oceanW - elapsed * state.level.speed * settings.speedMult;
-    if (w.el) w.el.style.left = w.x + 'px';
-    if (w.x < 80 && !w.hit) { w.hit = true; loseLife(w); }
+    w.x = w.startX - elapsed * state.level.speed * settings.speedMult;
+    // transform runs on the GPU; `left` would re-layout the page every frame
+    if (w.el) w.el.style.transform = `translate3d(${w.x}px, ${w.y}px, 0)`;
+    // Lose a life when the shark's nose reaches the zapper on the left
+    if (w.x < 70 && !w.hit) { w.hit = true; loseLife(w); }
   });
   state.words = state.words.filter(w => !w.hit);
 }
 
+// Ocean size, refreshed only on resize
+const oceanSize = { w: 800, h: 500 };
+function measureOcean() {
+  const ocean = document.getElementById('ocean');
+  if (!ocean) return;
+  oceanSize.w = ocean.clientWidth || oceanSize.w;
+  oceanSize.h = ocean.clientHeight || oceanSize.h;
+}
+window.addEventListener('resize', measureOcean);
+
 // ── WORD SPAWNING ──────────────────────────────────────────────────────────
+// Shark artwork: Microsoft Fluent Emoji 3D shark (MIT licence), saved locally.
+// Two copies of the same PNG: the normal shark, and a yellow "electrified" copy
+// whose filter is applied once; zapping only fades it in/out (cheap).
+const SHARK_IMG = 'shark.png?v=1';
+new Image().src = SHARK_IMG; // preload so the first shark appears instantly
+const SHARK_HTML =
+  '<div class="shark-body">' +
+    '<img class="shark-img" src="' + SHARK_IMG + '" alt="" draggable="false" decoding="async">' +
+    '<img class="shark-img shark-zap" src="' + SHARK_IMG + '" alt="" draggable="false" decoding="async">' +
+    '<div class="word-bubble"></div>' +
+  '</div>';
+
+// Size the shark to its word without measuring the page (estimate text width).
+// Capped so sentences (level 5) don't create giant sharks; their font shrinks
+// instead, never below 12px, and may spill slightly past the body.
+function sharkSizeFor(text) {
+  let fs = (settings.fontSize || 16) + 2;
+  const charW = 0.62;                       // average bold glyph width in em
+  const fill = 0.75;                        // text may use ~75% of the image width
+  const size = Math.max(110, Math.min(190, (text.length * fs * charW) / fill));
+  const fit = (size * fill) / (text.length * charW);
+  if (fit < fs) fs = Math.max(12, fit);
+  return { size: Math.round(size), fs: Math.round(fs) };
+}
 function scheduleSpawn() {
   if (!state.running) return;
   spawnWord();
@@ -267,15 +341,21 @@ function spawnWord() {
   if (state.words.length >= state.level.maxWords) return;
   const ocean = document.getElementById('ocean');
   const text = nextWord();
+
+  // 3D shark image with the word on its side
   const el = document.createElement('div');
-  const icon = getWordIcon(text);
-  el.className = 'word-bubble' + (icon ? ' has-icon' : '');
-  el.style.fontSize = 'var(--word-font-size, 1rem)';
-  el.innerHTML = `${icon ? '<span class="wb-icon">' + icon + '</span>' : ''}<span class="typed"></span><span class="remaining">${text}</span>`;
-  const y = 30 + Math.random() * (ocean.clientHeight - 120);
-  el.style.top = y + 'px'; el.style.left = ocean.clientWidth + 'px';
+  el.className = 'carrier';
+  el.innerHTML = SHARK_HTML;
+  const { size, fs } = sharkSizeFor(text);
+  el.style.setProperty('--size', size + 'px');
+  const bubble = el.querySelector('.word-bubble');
+  bubble.style.fontSize = fs + 'px';
+
+  const x = oceanSize.w, y = 6 + Math.random() * Math.max(0, oceanSize.h - size - 12);
+  el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   ocean.querySelector('#words-container').appendChild(el);
-  const wordObj = { text, el, x: ocean.clientWidth, y, spawnTime: Date.now(), typed: 0, hit: false };
+  const wordObj = { text, el, bubble, size, startX: x, sharkEl: el.querySelector('.shark-body'), x, y, spawnTime: Date.now(), typed: 0, hit: false };
+  updateWordDisplay(wordObj);
   state.words.push(wordObj);
   if (!state.activeWord) setActiveWord(wordObj);
 }
@@ -300,8 +380,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const word = state.activeWord;
     if (word.text.startsWith(val)) {
       state.correctTyped++; word.typed = val.length;
-      updateWordDisplay(word); input.classList.remove('error'); sfx.keyCorrect();
+      updateWordDisplay(word); input.classList.remove('error');
       if (val === word.text) { wordEaten(word); input.value = ''; }
+      else { sfx.keyCorrect(); zapShark(word, false); }
     } else { sfx.wrong(); showInputError(input); input.value = val.slice(0, -1); }
   });
   document.getElementById('game-screen').addEventListener('click', () => {
@@ -310,44 +391,117 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function setActiveWord(wordObj) {
-  if (state.activeWord && state.activeWord.el) state.activeWord.el.classList.remove('active');
+  const prev = state.activeWord;
+  if (prev) { prev.bubble?.classList.remove('active'); prev.el?.classList.remove('targeted'); }
   state.activeWord = wordObj;
-  if (wordObj && wordObj.el) wordObj.el.classList.add('active');
+  if (wordObj) { wordObj.bubble?.classList.add('active'); wordObj.el?.classList.add('targeted'); }
   document.getElementById('target-word').textContent = wordObj ? wordObj.text : '\u2014';
 }
 
+// Only the text goes inside the shark's body (the emoji pops up when the word is done)
 function updateWordDisplay(word) {
-  if (!word.el) return;
-  const icon = getWordIcon(word.text);
-  word.el.innerHTML = `${icon ? '<span class="wb-icon">' + icon + '</span>' : ''}<span class="typed">${word.text.slice(0, word.typed)}</span><span class="remaining">${word.text.slice(word.typed)}</span>`;
+  if (!word.bubble) return;
+  word.bubble.innerHTML = `<span class="typed">${word.text.slice(0, word.typed)}</span><span class="remaining">${word.text.slice(word.typed)}</span>`;
+}
+
+// ── ELECTRIC ZAP EFFECTS ───────────────────────────────────────────────────
+// Performance notes: one reusable bolt line (no new nodes per key), positions
+// from cached game state (no layout reads), and only transform/opacity animate.
+let boltSvg = null, boltLines = null;
+function getBolt() {
+  if (boltSvg) return boltSvg;
+  const NS = 'http://www.w3.org/2000/svg';
+  boltSvg = document.createElementNS(NS, 'svg');
+  boltSvg.setAttribute('class', 'zap-bolt');
+  boltSvg.setAttribute('aria-hidden', 'true');
+  boltLines = ['bolt-glow', 'bolt-core'].map(cls => {
+    const l = document.createElementNS(NS, 'polyline');
+    l.setAttribute('class', cls);
+    boltSvg.appendChild(l);
+    return l;
+  });
+  document.getElementById('ocean').appendChild(boltSvg);
+  return boltSvg;
+}
+
+// Jagged path between two points; wobble is biggest in the middle
+function boltPoints(x1, y1, x2, y2, segments, amp) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;
+  let s = x1.toFixed(0) + ',' + y1.toFixed(0);
+  for (let i = 1; i < segments; i++) {
+    const t = i / segments;
+    const off = (Math.random() * 2 - 1) * amp * Math.sin(Math.PI * t);
+    s += ' ' + (x1 + dx * t + nx * off).toFixed(0) + ',' + (y1 + dy * t + ny * off).toFixed(0);
+  }
+  return s + ' ' + x2.toFixed(0) + ',' + y2.toFixed(0);
+}
+
+let boltTimer = null;
+function zapShark(word, big) {
+  if (!word.sharkEl) return;
+  // Zapper sits bottom-left (#shark-container: left 30px, bottom 20px, ~48px icon)
+  const x1 = 54, y1 = oceanSize.h - 44;
+  // Aim at the shark's body using the position we already track (no layout reads)
+  const sz = word.size || 120;
+  const x2 = word.x + sz * 0.45, y2 = word.y + sz * 0.42;
+
+  const svg = getBolt();
+  const pts = boltPoints(x1, y1, x2, y2, 8, big ? 30 : 18);
+  boltLines[0].setAttribute('points', pts);
+  boltLines[1].setAttribute('points', pts);
+  svg.classList.toggle('big', big);
+  svg.classList.add('on');
+  clearTimeout(boltTimer);
+  boltTimer = setTimeout(() => svg.classList.remove('on'), big ? 200 : 90);
+
+  // Shock: Web Animations restart instantly without forcing a page layout
+  if (big) return; // the "fried" animation takes over on the last key
+  word.shock?.cancel();
+  word.shock = word.sharkEl.animate(
+    [
+      { transform: 'translate(-3px, 1px)', opacity: 0.55 },
+      { transform: 'translate(3px, -1px)', opacity: 1 },
+      { transform: 'translate(0, 0)', opacity: 1 },
+    ],
+    { duration: 140, easing: 'steps(3)' }
+  );
+  word.el.classList.add('zapped');
+  clearTimeout(word.zapTimer);
+  word.zapTimer = setTimeout(() => word.el?.classList.remove('zapped'), 140);
 }
 
 function wordEaten(word) {
   word.hit = true; state.score += state.level.pointsPerWord; state.wordsCompleted++;
-  sfx.wordComplete();
-  // show icon popup
+  sfx.sharkFried(); sfx.wordComplete();
+  zapShark(word, true);
+  // Icon popup placed from tracked position (no getBoundingClientRect)
   const icon = getWordIcon(word.text);
-  if (icon && word.el) {
-    const rect = word.el.getBoundingClientRect();
-    const ocean = document.getElementById('ocean');
-    const oRect = ocean.getBoundingClientRect();
+  if (icon) {
     const popup = document.createElement('div');
     popup.className = 'word-icon-popup';
     popup.textContent = icon;
-    popup.style.left = (rect.left - oRect.left + rect.width / 2 - 24) + 'px';
-    popup.style.top = (rect.top - oRect.top - 10) + 'px';
-    ocean.appendChild(popup);
+    popup.style.left = (word.x + 30) + 'px';
+    popup.style.top = (word.y - 20) + 'px';
+    document.getElementById('ocean').appendChild(popup);
     setTimeout(() => popup.remove(), 850);
   }
-  if (word.el) { word.el.classList.add('eaten'); setTimeout(() => word.el?.remove(), 400); }
+  // Shark is fried: flips belly-up and sinks away
+  if (word.el) {
+    word.shock?.cancel();
+    clearTimeout(word.zapTimer);
+    word.el.classList.remove('zapped');
+    word.el.classList.add('fried');
+    setTimeout(() => word.el?.remove(), 600);
+  }
   state.words = state.words.filter(w => w !== word); state.activeWord = null;
   if (state.words.length > 0) setActiveWord(state.words[0]);
   else document.getElementById('target-word').textContent = '\u2014';
-  animateShark(word.x);
 }
 
 function loseLife(word) {
-  if (word.el) { word.el.classList.add('wrong'); setTimeout(() => word.el?.remove(), 400); }
+  if (word.el) { word.el.classList.add('wrong'); word.bubble?.classList.add('wrong'); setTimeout(() => word.el?.remove(), 400); }
   if (state.activeWord === word) {
     state.activeWord = null; document.getElementById('typing-input').value = '';
     if (state.words.length > 0) setActiveWord(state.words[0]);
@@ -356,23 +510,26 @@ function loseLife(word) {
   if (state.lives <= 0) setTimeout(gameOver, 300);
 }
 
-function animateShark(targetX) {
-  const c = document.getElementById('shark-container');
-  c.style.left = Math.max(20, targetX - 60) + 'px';
-  setTimeout(() => { c.style.left = '30px'; }, 600);
-}
-
 // ── HUD ────────────────────────────────────────────────────────────────────
+// Only touch the DOM when a value actually changes. Writing text every frame
+// (60×/sec) makes the browser re-layout constantly and was the main lag source.
+const hudCache = {};
+function setHud(id, value) {
+  const v = String(value);
+  if (hudCache[id] === v) return;
+  hudCache[id] = v;
+  document.getElementById(id).textContent = v;
+}
 function updateHUD() {
-  document.getElementById('hud-level').textContent = state.level?.num ?? '\u2014';
-  document.getElementById('hud-score').textContent = state.score ?? 0;
-  document.getElementById('hud-lives').textContent = '\u2764\ufe0f'.repeat(Math.max(0, state.lives));
+  setHud('hud-level', state.level?.num ?? '\u2014');
+  setHud('hud-score', state.score ?? 0);
+  setHud('hud-lives', '\u2764\ufe0f'.repeat(Math.max(0, state.lives)));
   if (isMouseLevel(state.level)) {
-    document.getElementById('hud-wpm').textContent = state.mouseHits;
-    document.getElementById('hud-accuracy').textContent = calcMouseAccuracy() + '%';
+    setHud('hud-wpm', state.mouseHits);
+    setHud('hud-accuracy', calcMouseAccuracy() + '%');
   } else {
-    document.getElementById('hud-wpm').textContent = calcWPM();
-    document.getElementById('hud-accuracy').textContent = calcAccuracy() + '%';
+    setHud('hud-wpm', calcWPM());
+    setHud('hud-accuracy', calcAccuracy() + '%');
   }
 }
 function calcWPM() { if (!state.startTime || !state.wordsCompleted) return 0; return Math.round(state.wordsCompleted / ((Date.now() - state.startTime) / 60000)); }
@@ -471,7 +628,7 @@ function gameOver() {
 // ── BUBBLES ────────────────────────────────────────────────────────────────
 function spawnBubbles() {
   const c = document.getElementById('bubbles-container'); if (!c) return; c.innerHTML = '';
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < 8; i++) {
     const b = document.createElement('div'); b.className = 'bubble';
     const sz = 4 + Math.random() * 14;
     b.style.cssText = `width:${sz}px;height:${sz}px;left:${Math.random()*100}%;bottom:${Math.random()*30}%;animation-duration:${4+Math.random()*8}s;animation-delay:${Math.random()*5}s;`;

@@ -77,12 +77,82 @@ body {
   background: linear-gradient(180deg, transparent, rgba(0,20,50,0.6));
 }
 
-#shark-container { position: absolute; bottom: 20px; left: 30px; z-index: 10; transition: left 0.4s ease; }
+#shark-container { position: absolute; bottom: 20px; left: 30px; z-index: 10; }
 #shark { font-size: 48px; animation: sharkBob 2s ease-in-out infinite; display: inline-block;
   -webkit-text-fill-color: initial; color: initial; line-height: 1; pointer-events: none; }
 @keyframes sharkBob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 
-#words-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+/* Zapper glow is static (box-shadow/filter animations are expensive) */
+#shark.zapper { text-shadow: 0 0 12px rgba(0, 212, 255, 0.9); }
+
+/* ── 3D SHARK IMAGE WITH THE WORD ON ITS SIDE ── */
+/* Fluent Emoji 3D shark (MIT). --size is set per shark from JS to fit its word.
+   Movement uses transform; zapping only changes opacity; nothing loops. */
+.carrier {
+  position: absolute; top: 0; left: 0;
+  will-change: transform;
+  contain: layout paint style;
+}
+.shark-body {
+  position: relative;
+  width: var(--size, 120px); height: var(--size, 120px);
+}
+.shark-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  user-select: none; -webkit-user-drag: none; pointer-events: none;
+}
+/* Pre-tinted "electrified" copy: filter is rendered once, only opacity changes */
+.shark-zap {
+  filter: sepia(1) saturate(6) hue-rotate(8deg) brightness(1.25);
+  opacity: 0;
+}
+/* Word sits on the flat side of the body (upper-middle of the image) */
+.carrier .word-bubble {
+  position: absolute; left: 50%; top: 42%;
+  transform: translate(-42%, -50%); /* centred on the body, nudged toward the head */
+  padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none;
+  text-align: center; white-space: nowrap;
+  font-weight: 800; letter-spacing: 0.02em; line-height: 1;
+  /* dark outline keeps white text readable on the grey skin */
+  text-shadow:
+    -1.5px -1.5px 0 #0b1a2b, 1.5px -1.5px 0 #0b1a2b,
+    -1.5px 1.5px 0 #0b1a2b, 1.5px 1.5px 0 #0b1a2b, 0 2px 3px rgba(0,0,0,0.5);
+}
+.carrier .word-bubble .remaining { color: #ffffff; }
+.carrier .word-bubble .typed { color: #fde047; }
+
+/* The shark you're typing gets a cyan underline under its word */
+.carrier.targeted .word-bubble { border-bottom: 3px solid #00d4ff; padding-bottom: 2px; }
+
+/* Correct key: yellow electrified copy flashes in (JS adds the jolt) */
+.carrier.zapped .shark-zap { opacity: 0.85; }
+
+/* Word finished: shark goes yellow, flips belly-up and sinks */
+.carrier.fried .shark-zap { opacity: 1; }
+.carrier.fried .shark-body { animation: sharkFried 0.6s ease-in forwards; }
+@keyframes sharkFried {
+  0%   { transform: rotate(0deg); opacity: 1; }
+  30%  { transform: rotate(180deg); opacity: 1; }
+  100% { transform: rotate(180deg) translateY(-50px); opacity: 0; }
+}
+
+/* Shark reached the zapper: fades away */
+.carrier.wrong .shark-body { transition: opacity 0.35s; opacity: 0; }
+/* Lightning bolt: one reusable element, shown/hidden with opacity */
+.zap-bolt {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 20; overflow: visible; opacity: 0;
+}
+.zap-bolt.on { opacity: 1; }
+.bolt-glow, .bolt-core { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.bolt-glow { stroke: rgba(0, 212, 255, 0.45); stroke-width: 8; }
+.bolt-core { stroke: #f0fdff; stroke-width: 2; }
+.zap-bolt.big .bolt-glow { stroke-width: 12; stroke: rgba(130, 230, 255, 0.55); }
+.zap-bolt.big .bolt-core { stroke-width: 3; }
+
+@media (prefers-reduced-motion: reduce) {
+  #shark { animation: none !important; }
+}
 
 .word-bubble {
   position: absolute;
@@ -124,7 +194,6 @@ body {
 .word-icon-popup {
   position: absolute; font-size: 3rem; pointer-events: none;
   z-index: 20; animation: iconPop 0.8s ease-out forwards;
-  filter: drop-shadow(0 0 8px rgba(0,212,255,0.6));
 }
 @keyframes iconPop {
   0%   { transform: scale(0.3); opacity: 0; }
@@ -133,7 +202,7 @@ body {
 }
 
 #bubbles-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
-.bubble { position: absolute; border-radius: 50%; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); animation: rise linear infinite; }
+.bubble { position: absolute; border-radius: 50%; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); animation: rise linear infinite; will-change: transform; }
 @keyframes rise { 0% { transform: translateY(0) scale(1); opacity: 0.6; } 100% { transform: translateY(-100vh) scale(1.5); opacity: 0; } }
 
 #input-area {

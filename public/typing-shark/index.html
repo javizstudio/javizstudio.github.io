@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Typing Shark</title>
-  <link rel="stylesheet" href="style.css" />
+  <!-- ?v= forces browsers to fetch the new files instead of cached copies; bump it on each change -->
+  <link rel="stylesheet" href="style.css?v=8" />
 </head>
 <body>
 
@@ -92,8 +93,9 @@
   </div>
 
   <div id="ocean">
+    <!-- The player's zapper: shoots lightning at the shark carrying the target word -->
     <div id="shark-container">
-      <div id="shark">🦈</div>
+      <div id="shark" class="zapper" aria-hidden="true">⚡</div>
     </div>
     <div id="words-container"></div>
     <div id="bubbles-container"></div>
@@ -136,6 +138,6 @@
   </div>
 </div>
 
-<script src="game.js"></script>
+<script src="game.js?v=8"></script>
 </body>
 </html>
