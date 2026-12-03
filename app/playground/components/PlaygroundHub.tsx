@@ -21,6 +21,14 @@ const activities = [
         tag: "Language",
         edge: "oklch(0.72 0.14 30)",
     },
+    {
+        href: "/playground/eks-captain",
+        icon: "☸️",
+        title: "EKS Captain",
+        description: "Zero to hero on a simulated EKS cluster: kubectl, YAML, Ingress, Helm, RBAC and Karpenter.",
+        tag: "Cloud",
+        edge: "oklch(0.8 0.1 175)",
+    },
 ];
 
 export default function PlaygroundHub() {

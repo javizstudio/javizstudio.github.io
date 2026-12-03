@@ -277,3 +277,33 @@
     linear-gradient(to bottom, transparent calc(50% - 0.5px), var(--border) calc(50% - 0.5px), var(--border) calc(50% + 0.5px), transparent calc(50% + 0.5px));
 }
 .hanzi-grid > svg { position: relative; }
+
+
+/* ---------- EKS Captain ---------- */
+/* New pods and nodes pop in once when they appear (transform/opacity only) */
+.eks-pop { animation: eksPop 0.35s ease-out; }
+@keyframes eksPop {
+  from { transform: scale(0.6); opacity: 0; }
+  to   { transform: scale(1); opacity: 1; }
+}
+/* Arrows between visitors → load balancer → pods gently nudge forward */
+.eks-flow { display: inline-block; animation: eksFlow 1.2s ease-in-out infinite; }
+@keyframes eksFlow {
+  0%, 100% { transform: translateX(0); opacity: 0.6; }
+  50%      { transform: translateX(4px); opacity: 1; }
+}
+/* "kubectl get …" lights up the matching part of the picture.
+   The ring is a separate layer so it doesn't restart the pop-in animation. */
+.eks-glow { position: relative; }
+.eks-glow::after {
+  content: '';
+  position: absolute; inset: -5px;
+  border: 3px solid #fde047;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: eksGlow 0.8s ease-in-out 3;
+}
+@keyframes eksGlow {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.35; transform: scale(1.03); }
+}
