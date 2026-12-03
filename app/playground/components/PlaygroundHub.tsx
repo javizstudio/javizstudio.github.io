@@ -13,6 +13,14 @@ const activities = [
         tag: "Typing",
         edge: "oklch(0.78 0.12 235)",
     },
+    {
+        href: "/playground/chinese-flashcards",
+        icon: "🀄",
+        title: "Chinese Flash Cards",
+        description: "Learn every HSK 1 & HSK 2 word, topic by topic!",
+        tag: "Language",
+        edge: "oklch(0.72 0.14 30)",
+    },
 ];
 
 export default function PlaygroundHub() {
