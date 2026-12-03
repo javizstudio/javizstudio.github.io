@@ -4,9 +4,13 @@
 
 import type { Cluster } from "./cluster";
 import { TICK_SECONDS } from "./cluster";
-import { clone, hashString, parseCpu, parseMem, type Obj } from "./model";
+import { KubeError, clone, hashString, matchSelector, parseCpu, parseMem, type Obj } from "./model";
+import { QUOTA_KEYS, fmtQuota, quotaUsage } from "./cluster";
 import { checkImage } from "./registry";
+import { probeDue, runProbe } from "./apps";
 import { karpenter, deleteNodeAndClaim } from "./karpenter";
+import { markSelectedNode, podVolumeProblem, volumeController, volumeFitsNode, volumesReady } from "./volumes";
+import { commandPlan, cronJobController, jobController, statefulSetController } from "./workloads";
 
 // ---------- shared helpers ----------
 export const podReady = (p: Obj) => !!p.status?.conditions?.some((c: any) => c.type === "Ready" && c.status === "True");
@@ -44,7 +48,7 @@ export const podsOn = (c: Cluster, node: Obj) => c.list("Pod").filter((p) => p.s
 export function nodeUsage(c: Cluster, node: Obj) {
     let cpu = 0;
     let memory = 0;
-    const pods = podsOn(c, node);
+    const pods = podsOn(c, node).filter((p) => !podFinished(p));
     for (const p of pods) {
         const r = podRequests(p);
         cpu += r.cpu;
@@ -52,6 +56,9 @@ export function nodeUsage(c: Cluster, node: Obj) {
     }
     return { cpu, memory, pods: pods.length };
 }
+
+/** Completed or failed pods (Jobs) stay listed but don't use their node any more. */
+export const podFinished = (p: Obj) => p.status?.phase === "Succeeded" || p.status?.phase === "Failed";
 
 export const isDaemonPod = (p: Obj) => !!p.metadata.ownerReferences?.some((r) => r.kind === "DaemonSet");
 
@@ -76,6 +83,8 @@ export function podFitsNode(c: Cluster, pod: Obj, node: Obj, extra = { cpu: 0, m
     for (const [k, v] of Object.entries(pod.spec?.nodeSelector ?? {})) {
         if (node.metadata.labels?.[k] !== v) return "node(s) didn't match Pod's node affinity/selector";
     }
+    const vol = volumeFitsNode(c, pod, node);
+    if (vol) return vol;
     const u = nodeUsage(c, node);
     const a = nodeAlloc(node);
     const r = podRequests(pod);
@@ -109,9 +118,13 @@ export function runControllers(c: Cluster) {
     deploymentController(c);
     replicaSetController(c);
     daemonSetController(c);
+    statefulSetController(c);
+    cronJobController(c);
+    jobController(c);
     hpaController(c);
     karpenter(c);
     scheduler(c);
+    volumeController(c);
     kubelet(c);
     serviceController(c);
     ingressController(c);
@@ -148,22 +161,68 @@ function nodeLifecycle(c: Cluster) {
             c.event(n, "Normal", "NodeReady", `Node ${n.metadata.name} status is now: NodeReady`, "node-controller");
             c.changed = true;
         }
-        if (n.status._draining) {
+        if (n.status._evicting) {
+            // keep evicting, like kubectl drain retrying every 5 seconds
+            evictFrom(c, n);
             const left = podsOn(c, n).filter((p) => !isDaemonPod(p));
             if (left.length === 0) {
-                deleteNodeAndClaim(c, n);
+                if (n.status._draining) deleteNodeAndClaim(c, n);
+                else {
+                    n.status._evicting = false;
+                    c.counters.drains = (c.counters.drains ?? 0) + 1;
+                    c.event(n, "Normal", "Drained", `Node ${n.metadata.name} drained: all pods evicted`, "kubectl");
+                }
                 c.changed = true;
             }
         }
     }
 }
 
-/** Begin graceful removal of a node: no new pods, existing pods are evicted, then the node goes away. */
+// ---------- evictions and PodDisruptionBudgets ----------
+/** How many more pods the PDB lets go right now. */
+export function disruptionsAllowed(c: Cluster, pdb: Obj): { allowed: number; healthy: number; desired: number; expected: number } {
+    const pods = c.list("Pod", pdb.metadata.namespace).filter((p) => podActive(p) && matchSelector(pdb.spec.selector, p.metadata.labels));
+    const expected = pods.length;
+    const healthy = pods.filter(podReady).length;
+    if (pdb.spec.minAvailable !== undefined) {
+        const desired = intOrPercent(pdb.spec.minAvailable, expected, true);
+        return { allowed: Math.max(0, healthy - desired), healthy, desired, expected };
+    }
+    const maxU = intOrPercent(pdb.spec.maxUnavailable, expected, true);
+    return { allowed: Math.max(0, maxU - (expected - healthy)), healthy, desired: Math.max(0, expected - maxU), expected };
+}
+
+/** The PDB that blocks evicting this pod, if any. Pods that aren't ready can always be evicted. */
+export function pdbBlocking(c: Cluster, pod: Obj): Obj | undefined {
+    if (!podReady(pod)) return undefined;
+    return c.list("PodDisruptionBudget", pod.metadata.namespace).find((b) => matchSelector(b.spec.selector, pod.metadata.labels) && disruptionsAllowed(c, b).allowed <= 0);
+}
+
+/** Evict every pod on the node that the PDBs allow. Returns the pods still blocked. */
+export function evictFrom(c: Cluster, node: Obj): { evicted: Obj[]; blocked: { pod: Obj; pdb: Obj }[] } {
+    const evicted: Obj[] = [];
+    const blocked: { pod: Obj; pdb: Obj }[] = [];
+    for (const p of podsOn(c, node)) {
+        if (isDaemonPod(p) || !podActive(p)) continue;
+        const pdb = pdbBlocking(c, p);
+        if (pdb) {
+            blocked.push({ pod: p, pdb });
+            continue;
+        }
+        c.event(p, "Normal", "Evicted", `Evicted from node ${node.metadata.name}`, "eviction-api");
+        c.remove(p);
+        evicted.push(p);
+    }
+    return { evicted, blocked };
+}
+
+/** Begin graceful removal of a node: no new pods, existing pods are evicted (respecting PDBs), then the node goes away. */
 export function startDraining(c: Cluster, node: Obj, taint?: any) {
     node.spec.unschedulable = true;
     if (taint) node.spec.taints = [...(node.spec.taints ?? []), taint];
     node.status._draining = true;
-    for (const p of podsOn(c, node)) if (!isDaemonPod(p)) c.remove(p);
+    node.status._evicting = true;
+    evictFrom(c, node);
     c.changed = true;
 }
 
@@ -276,7 +335,9 @@ function replicaSetController(c: Cluster) {
         const diff = rs.spec.replicas - pods.length;
         if (diff > 0) {
             for (let i = 0; i < diff; i++) {
-                const created = c.create({
+                let created: Obj;
+                try {
+                    created = c.create({
                     apiVersion: "v1",
                     kind: "Pod",
                     metadata: {
@@ -288,6 +349,12 @@ function replicaSetController(c: Cluster) {
                     } as any,
                     spec: clone(rs.spec.template.spec),
                 });
+                } catch (e) {
+                    // e.g. a ResourceQuota refused it: report it on the ReplicaSet and try again next time
+                    if (!(e instanceof KubeError)) throw e;
+                    c.event(rs, "Warning", "FailedCreate", `Error creating: ${e.message.replace(/pods "[^"]+"/, `pods "${rs.metadata.name}-"`)}`, "replicaset-controller");
+                    break;
+                }
                 c.event(rs, "Normal", "SuccessfulCreate", `Created pod: ${created.metadata.name}`, "replicaset-controller");
             }
         } else if (diff < 0) {
@@ -389,6 +456,16 @@ function scheduler(c: Cluster) {
         // like the real scheduling queue: higher priority first, then oldest first
         .sort((a, b) => Number(isCritical(b)) - Number(isCritical(a)) || a.metadata.creationTimestamp - b.metadata.creationTimestamp);
     for (const pod of pending) {
+        const volProblem = podVolumeProblem(c, pod);
+        if (volProblem) {
+            const msg = `0/${nodes.length} nodes are available: ${volProblem}. preemption: 0/${nodes.length} nodes are available: ${nodes.length} Preemption is not helpful for scheduling.`;
+            const first = !pod.status._unsched;
+            pod.status._unsched = { reasons: {}, volume: true };
+            setCond(pod, "PodScheduled", "False", "Unschedulable", msg);
+            c.event(pod, "Warning", "FailedScheduling", msg, "default-scheduler");
+            if (first) c.changed = true;
+            continue;
+        }
         const reasons: Record<string, number> = {};
         let best: { n: Obj; score: number } | null = null;
         for (const n of nodes) {
@@ -413,6 +490,7 @@ function scheduler(c: Cluster) {
             pod.status._unsched = undefined;
             pod.status._preempting = undefined;
             setCond(pod, "PodScheduled", "True");
+            markSelectedNode(c, pod, best.n);
             c.event(pod, "Normal", "Scheduled", `Successfully assigned ${pod.metadata.namespace}/${pod.metadata.name} to ${best.n.metadata.name}`, "default-scheduler");
             c.changed = true;
         } else if (isCritical(pod) && preempt(c, pod, nodes)) {
@@ -487,6 +565,11 @@ function kubelet(c: Cluster) {
         }
         const container = pod.spec.containers[0];
         const stage: string | undefined = st._stage;
+        if (stage === "done") continue;
+        if ((!stage || stage === "creating") && volumesReady(c, pod)) {
+            st.reason = "ContainerCreating";
+            continue;
+        }
         if (!stage) {
             st._stage = "creating";
             st.reason = "ContainerCreating";
@@ -501,11 +584,19 @@ function kubelet(c: Cluster) {
                 st._pullError = img.error;
                 c.event(pod, "Warning", "Failed", `Failed to pull image "${container.image}": ${img.error}`);
                 c.event(pod, "Warning", "Failed", "Error: ErrImagePull");
-            } else if (img.behavior === "ok" || (img.behavior === "exits" && (container.command?.length || container.args?.length))) {
-                st._stage = "running";
+            } else if (img.app.memMi !== undefined && container.resources?.limits?.memory && parseMem(container.resources.limits.memory) < img.app.memMi) {
+                // The app uses more memory than its limit: the kernel kills it
+                st._stage = "crash";
                 st.phase = "Running";
-                st.reason = undefined;
-                setCond(pod, "Ready", "True");
+                st.reason = "OOMKilled";
+                st._lastReason = "OOMKilled";
+                st.restartCount = 1;
+                st._exit = 137;
+                setCond(pod, "Ready", "False", "ContainersNotReady");
+                c.event(pod, "Normal", "Pulled", `Successfully pulled image "${container.image}"`);
+                c.event(pod, "Normal", "Started", `Started container ${container.name}`);
+            } else if (img.behavior === "ok" || (img.behavior === "exits" && (container.command?.length || container.args?.length))) {
+                startContainer(c, pod);
                 c.event(pod, "Normal", "Pulled", `Successfully pulled image "${container.image}"`);
                 c.event(pod, "Normal", "Created", `Created container ${container.name}`);
                 c.event(pod, "Normal", "Started", `Started container ${container.name}`);
@@ -515,6 +606,7 @@ function kubelet(c: Cluster) {
                 st.reason = "Error";
                 st.restartCount = 1;
                 st._exit = img.behavior === "exits" ? 0 : 1;
+                st._lastReason = st._exit === 0 ? "Completed" : "Error";
                 setCond(pod, "Ready", "False", "ContainersNotReady");
                 c.event(pod, "Normal", "Started", `Started container ${container.name}`);
             }
@@ -531,6 +623,100 @@ function kubelet(c: Cluster) {
             c.changed = true;
         } else if (stage === "crashloop" && Math.floor(c.now / TICK_SECONDS) % 4 === 0) {
             st.restartCount = (st.restartCount ?? 1) + 1; // restarts keep happening, but nothing about the picture changes
+        } else if (stage === "running") {
+            if (st._exitAt !== undefined && c.now >= st._exitAt) finishContainer(c, pod, st._planExit ?? 0);
+            else runProbes(c, pod);
+        }
+    }
+}
+
+/** The container process starts (first time or after a restart). */
+function startContainer(c: Cluster, pod: Obj) {
+    const st = pod.status;
+    const container = pod.spec.containers[0];
+    st._stage = "running";
+    st.phase = "Running";
+    st.reason = undefined;
+    st._startedAt = c.now;
+    st._readyProbeAt = undefined;
+    st._liveProbeAt = undefined;
+    st._readyFails = 0;
+    st._liveFails = 0;
+    st._fs = {}; // a restarted container gets a fresh filesystem (volumes keep their data)
+    // A toolbox image runs its command and then exits
+    const plan = checkImage(container.image).ok && (checkImage(container.image) as { behavior: string }).behavior === "exits" ? commandPlan(container) : null;
+    st._exitAt = plan && !plan.forever ? c.now + Math.max(TICK_SECONDS, plan.seconds) : undefined;
+    st._planExit = plan?.exitCode ?? 0;
+    // With a readiness probe, the pod only becomes Ready after the probe passes
+    if (container.readinessProbe) setCond(pod, "Ready", "False", "ContainersNotReady", "containers with unready status: [" + container.name + "]");
+    else setCond(pod, "Ready", "True");
+}
+
+/** The container's process ended with this exit code. What happens next depends on restartPolicy. */
+function finishContainer(c: Cluster, pod: Obj, code: number) {
+    const st = pod.status;
+    const policy = pod.spec.restartPolicy ?? "Always";
+    st._exit = code;
+    st._lastReason = code === 0 ? "Completed" : "Error";
+    if (policy === "Never" || (policy === "OnFailure" && code === 0)) {
+        st._stage = "done";
+        st.phase = code === 0 ? "Succeeded" : "Failed";
+        st.reason = code === 0 ? "Completed" : "Error";
+        st._exitAt = undefined;
+        setCond(pod, "Ready", "False", "PodCompleted");
+    } else if (policy === "OnFailure") {
+        st.restartCount = (st.restartCount ?? 0) + 1;
+        startContainer(c, pod);
+    } else {
+        // Always: a server that exits is restarted again and again (CrashLoopBackOff)
+        st._stage = "crash";
+        st.reason = code === 0 ? "Completed" : "Error";
+        st.restartCount = (st.restartCount ?? 0) + 1;
+        st._exitAt = undefined;
+        setCond(pod, "Ready", "False", "ContainersNotReady");
+    }
+    c.changed = true;
+}
+
+function runProbes(c: Cluster, pod: Obj) {
+    const st = pod.status;
+    const container = pod.spec.containers[0];
+    const rp = container.readinessProbe;
+    if (rp && probeDue(c, pod, rp, "_readyProbeAt")) {
+        st._readyProbeAt = c.now;
+        const fail = runProbe(c, pod, rp);
+        if (fail === null) {
+            st._readyFails = 0;
+            if (!podReady(pod)) {
+                setCond(pod, "Ready", "True");
+                c.changed = true;
+            }
+        } else {
+            st._readyFails = (st._readyFails ?? 0) + 1;
+            c.event(pod, "Warning", "Unhealthy", `Readiness probe failed: ${fail}`);
+            if (podReady(pod) && st._readyFails >= (rp.failureThreshold ?? 3)) {
+                setCond(pod, "Ready", "False", "ContainersNotReady", "containers with unready status: [" + container.name + "]");
+                c.changed = true;
+            }
+        }
+    }
+    const lp = container.livenessProbe;
+    if (lp && probeDue(c, pod, lp, "_liveProbeAt")) {
+        st._liveProbeAt = c.now;
+        const fail = runProbe(c, pod, lp);
+        if (fail === null) st._liveFails = 0;
+        else {
+            st._liveFails = (st._liveFails ?? 0) + 1;
+            c.event(pod, "Warning", "Unhealthy", `Liveness probe failed: ${fail}`);
+            if (st._liveFails >= (lp.failureThreshold ?? 3)) {
+                c.event(pod, "Normal", "Killing", `Container ${container.name} failed liveness probe, will be restarted`);
+                st.restartCount = (st.restartCount ?? 0) + 1;
+                st._lastReason = "Error";
+                st._exit = 137;
+                startContainer(c, pod);
+                c.event(pod, "Normal", "Started", `Started container ${container.name}`);
+                c.changed = true;
+            }
         }
     }
 }
@@ -614,6 +800,14 @@ function updateStatuses(c: Cluster) {
             unavailableReplicas: Math.max(0, d.spec.replicas - ready),
         };
         setCond(d, "Available", ready >= Math.max(0, d.spec.replicas - 1) && ready > 0 ? "True" : "False", ready > 0 ? "MinimumReplicasAvailable" : "MinimumReplicasUnavailable");
+    }
+    for (const pdb of c.list("PodDisruptionBudget")) {
+        const d = disruptionsAllowed(c, pdb);
+        pdb.status = { currentHealthy: d.healthy, desiredHealthy: d.desired, expectedPods: d.expected, disruptionsAllowed: d.allowed };
+    }
+    for (const q of c.list("ResourceQuota")) {
+        const used = quotaUsage(c, q.metadata.namespace!);
+        q.status = { hard: { ...q.spec.hard }, used: Object.fromEntries(Object.keys(q.spec.hard).filter((k) => QUOTA_KEYS.includes(k)).map((k) => [k, fmtQuota(k, used[k] ?? 0)])) };
     }
     for (const ds of c.list("DaemonSet")) {
         const pods = c.ownedBy(ds, "Pod").filter(podActive);

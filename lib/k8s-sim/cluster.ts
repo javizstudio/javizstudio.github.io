@@ -5,7 +5,11 @@ import {
     NAME_RE,
     clone,
     deepEqual,
+    fmtCpu,
+    fmtMem,
     hashString,
+    parseCpu,
+    parseMem,
     infoFor,
     matchSelector,
     mulberry32,
@@ -37,6 +41,34 @@ export type Release = {
     revisions: { revision: number; values: any; manifest: string; status: string; updated: number; description: string; objects: { kind: string; ns: string; name: string }[] }[];
 };
 
+export const QUOTA_KEYS = ["pods", "requests.cpu", "requests.memory", "limits.cpu", "limits.memory", "cpu", "memory"];
+
+export const quotaValue = (k: string, v: unknown) => (k === "pods" ? Number(v) : k.endsWith("cpu") ? parseCpu(v) : parseMem(v));
+export const fmtQuota = (k: string, n: number) => (k === "pods" ? String(n) : k.endsWith("cpu") ? fmtCpu(n) : fmtMem(n));
+
+/** How much of each quota key one pod uses ("cpu" and "memory" mean requests). */
+export function podQuotaUsage(pod: Obj): Record<string, number> {
+    const u: Record<string, number> = { pods: 1, "requests.cpu": 0, "requests.memory": 0, "limits.cpu": 0, "limits.memory": 0 };
+    for (const x of pod.spec.containers) {
+        u["requests.cpu"] += parseCpu(x.resources?.requests?.cpu);
+        u["requests.memory"] += parseMem(x.resources?.requests?.memory);
+        u["limits.cpu"] += parseCpu(x.resources?.limits?.cpu);
+        u["limits.memory"] += parseMem(x.resources?.limits?.memory);
+    }
+    u.cpu = u["requests.cpu"];
+    u.memory = u["requests.memory"];
+    return u;
+}
+
+export function quotaUsage(c: Cluster, ns: string): Record<string, number> {
+    const total: Record<string, number> = {};
+    for (const p of c.list("Pod", ns)) {
+        if (p.metadata.deletionTimestamp) continue;
+        for (const [k, v] of Object.entries(podQuotaUsage(p))) total[k] = (total[k] ?? 0) + v;
+    }
+    return total;
+}
+
 export type NodeGroup = { name: string; min: number; max: number; desired: number; instanceType: string };
 
 /** Seconds of simulated time that pass in one tick() */
@@ -55,6 +87,14 @@ export class Cluster {
     rr: Record<string, number> = {};
     /** Counts of notable things the player did (e.g. drains), for lessons to check */
     counters: Record<string, number> = {};
+    /** Things that happened that lessons may check (e.g. who wrote which file) */
+    memo: Record<string, any> = {};
+    /** EKS add-ons installed in the cluster (eksctl create addon) */
+    addons: { name: string; version: string }[] = [
+        { name: "coredns", version: "v1.11.1-eksbuild.9" },
+        { name: "kube-proxy", version: "v1.30.0-eksbuild.3" },
+        { name: "vpc-cni", version: "v1.18.3-eksbuild.1" },
+    ];
     nodegroup: NodeGroup = { name: "workers", min: 1, max: 5, desired: 2, instanceType: "t3.medium" };
     clusterName = "my-cluster";
     /** kubectl's current namespace (kubectl config set-context --current --namespace=...) */
@@ -179,7 +219,7 @@ export class Cluster {
         for (const k of Object.keys(next)) if (!["apiVersion", "kind", "metadata", "status"].includes(k)) (merged as any)[k] = next[k];
         this.admit(merged, info, existing);
         // Unchanged check ignores fields the controllers fill in
-        const strip = (o: Obj) => ({ labels: o.metadata.labels ?? {}, ann: o.metadata.annotations ?? {}, spec: o.spec, data: o.data, rules: o.rules, subjects: o.subjects, roleRef: o.roleRef, stringData: undefined });
+        const strip = (o: Obj) => ({ labels: o.metadata.labels ?? {}, ann: o.metadata.annotations ?? {}, spec: o.spec, data: o.data, rules: o.rules, subjects: o.subjects, roleRef: o.roleRef, provisioner: o.provisioner, parameters: o.parameters, volumeBindingMode: o.volumeBindingMode });
         if (deepEqual(strip(existing), strip(merged))) return { obj: existing, result: "unchanged" };
         if (!deepEqual(existing.spec, merged.spec) || !deepEqual(existing.data, merged.data)) {
             merged.metadata.generation = (existing.metadata.generation ?? 1) + 1;
@@ -257,7 +297,91 @@ export class Cluster {
                     this.checkResources(c, invalid);
                 }
                 o.spec.restartPolicy = o.spec.restartPolicy ?? "Always";
+                if (!existing) {
+                    this.applyLimitRanges(o);
+                    this.checkQuota(o);
+                }
                 o.status = existing?.status ?? { phase: "Pending" };
+                break;
+            }
+            case "PodDisruptionBudget": {
+                const s = o.spec ?? (o.spec = {});
+                if (!s.selector) invalid("spec.selector", "Required value");
+                if (s.minAvailable === undefined && s.maxUnavailable === undefined) invalid("spec", "Invalid value: set minAvailable or maxUnavailable");
+                if (s.minAvailable !== undefined && s.maxUnavailable !== undefined) invalid("spec", "Invalid value: minAvailable and maxUnavailable cannot be both set");
+                o.status = existing?.status ?? {};
+                break;
+            }
+            case "ResourceQuota": {
+                if (!o.spec?.hard || Object.keys(o.spec.hard).length === 0) invalid("spec.hard", "Required value");
+                for (const [k, v] of Object.entries(o.spec.hard)) {
+                    if (!QUOTA_KEYS.includes(k)) invalid(`spec.hard[${k}]`, `Unsupported value: this practice cluster supports ${QUOTA_KEYS.join(", ")}`);
+                    if (!/^\d+(\.\d+)?(m|[KMGT]i?)?$/.test(String(v))) invalid(`spec.hard[${k}]`, `Invalid value: "${v}"`);
+                }
+                o.status = existing?.status ?? {};
+                break;
+            }
+            case "PersistentVolumeClaim": {
+                const s = o.spec ?? (o.spec = {});
+                if (!s.resources?.requests?.storage) invalid("spec.resources[storage]", "Required value");
+                s.accessModes = s.accessModes ?? ["ReadWriteOnce"];
+                s.volumeMode = s.volumeMode ?? "Filesystem";
+                if (!existing && s.storageClassName === undefined) {
+                    const def = this.list("StorageClass").find((x) => x.metadata.annotations?.["storageclass.kubernetes.io/is-default-class"] === "true");
+                    if (def) s.storageClassName = def.metadata.name;
+                }
+                if (existing?.spec?.volumeName) s.volumeName = existing.spec.volumeName;
+                o.status = existing?.status ?? { phase: "Pending" };
+                break;
+            }
+            case "PersistentVolume":
+                o.status = existing?.status ?? { phase: "Available" };
+                break;
+            case "StorageClass":
+                if (!o.provisioner) invalid("provisioner", "Required value");
+                o.reclaimPolicy = o.reclaimPolicy ?? "Delete";
+                o.volumeBindingMode = o.volumeBindingMode ?? "Immediate";
+                if (!["Immediate", "WaitForFirstConsumer"].includes(o.volumeBindingMode)) invalid("volumeBindingMode", `Unsupported value: "${o.volumeBindingMode}": supported values: "Immediate", "WaitForFirstConsumer"`);
+                break;
+            case "StatefulSet": {
+                const s = o.spec ?? (o.spec = {});
+                if (!s.selector) invalid("spec.selector", "Required value");
+                if (!s.serviceName) invalid("spec.serviceName", "Required value");
+                if (!s.template?.spec?.containers?.length) invalid("spec.template.spec.containers", "Required value");
+                if (!matchSelector(s.selector, s.template.metadata?.labels ?? {})) invalid("spec.template.metadata.labels", "Invalid value: `selector` does not match template `labels`");
+                s.replicas = s.replicas ?? 1;
+                s.podManagementPolicy = s.podManagementPolicy ?? "OrderedReady";
+                o.status = existing?.status ?? {};
+                break;
+            }
+            case "Job": {
+                const s = o.spec ?? (o.spec = {});
+                const ts = s.template?.spec;
+                if (!ts?.containers?.length) invalid("spec.template.spec.containers", "Required value");
+                if (!["Never", "OnFailure"].includes(ts.restartPolicy)) invalid("spec.template.spec.restartPolicy", `Required value: valid values: "OnFailure", "Never"`);
+                if (existing && JSON.stringify(existing.spec.template) !== JSON.stringify(s.template)) invalid("spec.template", "Invalid value: field is immutable");
+                s.backoffLimit = s.backoffLimit ?? 6;
+                s.completions = s.completions ?? 1;
+                s.parallelism = s.parallelism ?? 1;
+                o.status = existing?.status ?? {};
+                break;
+            }
+            case "CronJob": {
+                const s = o.spec ?? (o.spec = {});
+                const fields = String(s.schedule ?? "").trim().split(/\s+/);
+                if (!s.schedule) invalid("spec.schedule", "Required value");
+                if (fields.length !== 5 || !fields.every((f) => /^(\*|\d+(-\d+)?)(\/\d+)?(,(\*|\d+(-\d+)?)(\/\d+)?)*$/.test(f))) invalid("spec.schedule", `Invalid value: "${s.schedule}": expected exactly 5 fields like "*/5 * * * *"`);
+                if (!["Never", "OnFailure"].includes(s.jobTemplate?.spec?.template?.spec?.restartPolicy)) invalid("spec.jobTemplate.spec.template.spec.restartPolicy", `Required value: valid values: "OnFailure", "Never"`);
+                s.successfulJobsHistoryLimit = s.successfulJobsHistoryLimit ?? 3;
+                s.failedJobsHistoryLimit = s.failedJobsHistoryLimit ?? 1;
+                s.suspend = s.suspend ?? false;
+                s.concurrencyPolicy = s.concurrencyPolicy ?? "Allow";
+                o.status = existing?.status ?? {};
+                break;
+            }
+            case "LimitRange": {
+                if (!Array.isArray(o.spec?.limits) || o.spec.limits.length === 0) invalid("spec.limits", "Required value");
+                for (const l of o.spec.limits) if (l.type !== "Container") invalid("spec.limits[0].type", `Unsupported value: "${l.type}": this practice cluster supports "Container"`);
                 break;
             }
             case "Deployment": {
@@ -358,6 +482,55 @@ export class Cluster {
                 }
                 o.status = existing?.status ?? {};
                 break;
+        }
+    }
+
+    /** LimitRange: fill in default requests and limits for containers that don't set them. */
+    private applyLimitRanges(pod: Obj) {
+        for (const lr of this.list("LimitRange", pod.metadata.namespace)) {
+            for (const l of lr.spec.limits) {
+                if (l.type !== "Container") continue;
+                for (const ctr of pod.spec.containers) {
+                    ctr.resources = ctr.resources ?? {};
+                    for (const [field, src] of [["requests", l.defaultRequest], ["limits", l.default]] as const) {
+                        if (!src) continue;
+                        for (const [k, v] of Object.entries(src)) {
+                            ctr.resources[field] = ctr.resources[field] ?? {};
+                            if (ctr.resources[field][k] === undefined) ctr.resources[field][k] = v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** ResourceQuota: refuse a new pod that would go over the namespace's budget. */
+    private checkQuota(pod: Obj) {
+        const ns = pod.metadata.namespace;
+        const name = pod.metadata.name;
+        for (const q of this.list("ResourceQuota", ns)) {
+            const hard: Record<string, string> = q.spec.hard;
+            const missing: string[] = [];
+            for (const k of Object.keys(hard)) {
+                if (k === "pods") continue;
+                const [field, res] = k.includes(".") ? k.split(".") : ["requests", k];
+                const lacking = pod.spec.containers.filter((x: any) => x.resources?.[field]?.[res] === undefined).map((x: any) => x.name);
+                if (lacking.length) missing.push(`${field}.${res} for: ${lacking.join(",")}`);
+            }
+            if (missing.length) {
+                throw new KubeError(`pods "${name}" is forbidden: failed quota: ${q.metadata.name}: must specify ${missing.join("; ")}`, "Forbidden");
+            }
+            const used = quotaUsage(this, ns!);
+            const want = podQuotaUsage(pod);
+            for (const [k, v] of Object.entries(hard)) {
+                const limit = quotaValue(k, v);
+                if ((used[k] ?? 0) + (want[k] ?? 0) > limit) {
+                    throw new KubeError(
+                        `pods "${name}" is forbidden: exceeded quota: ${q.metadata.name}, requested: ${k}=${fmtQuota(k, want[k] ?? 0)}, used: ${k}=${fmtQuota(k, used[k] ?? 0)}, limited: ${k}=${v}`,
+                        "Forbidden"
+                    );
+                }
+            }
         }
     }
 
@@ -511,6 +684,8 @@ export class Cluster {
             roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "cluster-admin" },
             subjects: [{ kind: "Group", name: "system:masters", apiGroup: "rbac.authorization.k8s.io" }],
         });
+        // EKS creates a gp2 StorageClass using the old in-tree name. Since 1.30 it isn't the default.
+        this.create({ apiVersion: "storage.k8s.io/v1", kind: "StorageClass", metadata: { name: "gp2" } as any, provisioner: "kubernetes.io/aws-ebs", volumeBindingMode: "WaitForFirstConsumer", reclaimPolicy: "Delete", parameters: { type: "gp2", fsType: "ext4" } });
         for (let i = 0; i < this.nodegroup.desired; i++) this.addGroupNode();
         // Let the control plane and kubelets settle so the game starts with a healthy cluster
         this.settle(30);

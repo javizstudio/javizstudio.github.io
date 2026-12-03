@@ -2,7 +2,7 @@
 // Offline Helm: a mini template engine (a subset of Go templates) plus a few built-in charts.
 
 import type { Cluster, Release } from "./cluster";
-import { KubeError, clone, deepEqual, infoFor, type Obj } from "./model";
+import { KubeError, clone, deepEqual, infoFor, wallClock, type Obj } from "./model";
 import { parse as yamlParse, parseAll, stringify } from "./yaml";
 
 export class HelmError extends Error {}
@@ -482,9 +482,8 @@ function renderChart(chart: Chart, release: string, ns: string, values: any): { 
 }
 
 // ---------- applying a manifest to the cluster ----------
-const BASE_TIME = Date.UTC(2025, 0, 6, 9, 0, 0);
 export function fmtDate(sec: number): string {
-    const d = new Date(BASE_TIME + sec * 1000);
+    const d = wallClock(sec);
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const mons = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const p = (n: number) => String(n).padStart(2, "0");

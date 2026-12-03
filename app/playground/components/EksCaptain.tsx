@@ -652,6 +652,7 @@ export default function EksCaptain() {
 
 // ---------- Live cluster picture ----------
 const shortNode = (n: string) => n.replace(".ec2.internal", "");
+const nsPrefix = (o: Obj) => (o.metadata.namespace && o.metadata.namespace !== "default" ? `${o.metadata.namespace}/` : "");
 
 function ClusterView({
     cluster: c,
@@ -677,6 +678,14 @@ function ClusterView({
     const lbs = c.list("Service").filter((s) => s.spec.type === "LoadBalancer");
     const albs = c.list("Ingress").filter((i) => i.status?.loadBalancer?.ingress);
     const hpas = c.list("HorizontalPodAutoscaler");
+    const statefulSets = c.list("StatefulSet").filter(visible);
+    const cronJobs = c.list("CronJob").filter(visible);
+    // Jobs made by a CronJob are shown on the CronJob instead
+    const jobs = c.list("Job").filter((j) => visible(j) && !j.metadata.ownerReferences?.length);
+    const configMaps = c.list("ConfigMap").filter(visible);
+    // Helm keeps its release history in Secrets: hide those, they're noise here
+    const secrets = c.list("Secret").filter((x) => visible(x) && x.type !== "helm.sh/release.v1");
+    const claims = c.list("PersistentVolumeClaim").filter(visible);
     const userNs = c.list("Namespace").filter((n) => !SYSTEM_NS.has(n.metadata.name)).map((n) => n.metadata.name);
 
     // Rough AWS price per hour: EKS control plane + EC2 + load balancers
@@ -777,6 +786,71 @@ function ClusterView({
                 )}
             </div>
 
+            {/* StatefulSets, Jobs and CronJobs */}
+            {statefulSets.length + jobs.length + cronJobs.length > 0 && (
+                <div className={`mt-2 flex flex-wrap gap-1.5 rounded-xl text-xs${hl("deployments")}`}>
+                    {statefulSets.map((x) => (
+                        <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title="StatefulSet: stable pod names, one disk per pod">
+                            🗄 <strong>{nsPrefix(x)}{x.metadata.name}</strong>{" "}
+                            <span className={x.status?.readyReplicas === x.spec.replicas ? "font-bold text-[#86efac]" : "font-bold text-[#fde68a]"}>
+                                {x.status?.readyReplicas ?? 0}/{x.spec.replicas}
+                            </span>
+                        </span>
+                    ))}
+                    {cronJobs.map((x) => (
+                        <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title="CronJob: makes a Job on a schedule">
+                            ⏰ <strong>{nsPrefix(x)}{x.metadata.name}</strong> <span className="font-mono">{x.spec.schedule}</span> · {c.ownedBy(x, "Job").length} job
+                            {c.ownedBy(x, "Job").length === 1 ? "" : "s"}
+                        </span>
+                    ))}
+                    {jobs.map((x) => {
+                        const done = x.status?.conditions?.find((k: { status: string }) => k.status === "True")?.type;
+                        return (
+                            <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title="Job: runs pods until they finish">
+                                {done === "Complete" ? "✅" : done === "Failed" ? "❌" : "⏳"} <strong>{nsPrefix(x)}{x.metadata.name}</strong> job {x.status?.succeeded ?? 0}/{x.spec.completions}
+                                {x.status?.failed ? ` · ${x.status.failed} failed` : ""}
+                            </span>
+                        );
+                    })}
+                </div>
+            )}
+
+            {/* Config and storage */}
+            {configMaps.length + secrets.length + claims.length > 0 && (
+                <div className="mt-3">
+                    <p className="text-sm font-bold opacity-90">🔐 Config & storage</p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
+                        {configMaps.map((x) => (
+                            <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title={Object.keys(x.data ?? {}).join(", ") || "empty"}>
+                                ⚙ ConfigMap <strong>{nsPrefix(x)}{x.metadata.name}</strong> · {Object.keys(x.data ?? {}).length} key{Object.keys(x.data ?? {}).length === 1 ? "" : "s"}
+                            </span>
+                        ))}
+                        {secrets.map((x) => (
+                            <span key={x.metadata.uid} className="rounded-xl bg-white/15 px-2.5 py-1" title={`Keys: ${Object.keys(x.data ?? {}).join(", ")} (values hidden)`}>
+                                🔑 Secret <strong>{nsPrefix(x)}{x.metadata.name}</strong> · {Object.keys(x.data ?? {}).join(", ") || "empty"} = ••••
+                            </span>
+                        ))}
+                        {claims.map((x) => {
+                            const pv = x.spec.volumeName ? c.get("PersistentVolume", undefined, x.spec.volumeName) : undefined;
+                            const zone = pv?.spec.nodeAffinity?.required?.nodeSelectorTerms?.[0]?.matchExpressions?.[0]?.values?.[0];
+                            const bound = x.status?.phase === "Bound";
+                            return (
+                                <span key={x.metadata.uid} className={`rounded-xl px-2.5 py-1 ${bound ? "bg-white/15" : "border-2 border-dashed border-[#fde68a]"}`} title={bound ? `EBS volume ${pv?.spec.csi?.volumeHandle ?? ""}` : "Waiting for a volume"}>
+                                    💾 <strong>{nsPrefix(x)}{x.metadata.name}</strong> {x.spec.resources?.requests?.storage}{" "}
+                                    {bound ? (
+                                        <span className="text-[#86efac]">
+                                            Bound · {x.spec.storageClassName} · {zone}
+                                        </span>
+                                    ) : (
+                                        <span className="text-[#fde68a]">Pending</span>
+                                    )}
+                                </span>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
             {/* Nodes */}
             <div className="mt-3 flex-1">
                 <p className="text-sm font-bold opacity-90">
@@ -798,7 +872,7 @@ function ClusterView({
                                         {shortNode(n.metadata.name)}
                                     </span>
                                     <span className="opacity-75">
-                                        {n.metadata.labels?.["node.kubernetes.io/instance-type"]} · {karp ? `Karpenter${spot ? " · spot" : ""}` : "node group"}
+                                        {n.metadata.labels?.["node.kubernetes.io/instance-type"]} · {n.metadata.labels?.["topology.kubernetes.io/zone"]?.slice(-2)} · {karp ? `Karpenter${spot ? " · spot" : ""}` : "node group"}
                                     </span>
                                 </div>
                                 <div className="mt-1 flex items-center gap-2 text-[11px]">
@@ -854,7 +928,7 @@ function PodBox({ pod, color, glow, onClick }: { pod: Obj; color: string; glow: 
             style={{ background: color }}
         >
             <span aria-hidden="true" className="text-sm leading-none">
-                {broken ? "💥" : status === "Terminating" ? "💤" : "📦"}
+                {broken ? "💥" : status === "Terminating" ? "💤" : status === "Completed" ? "✅" : "📦"}
             </span>
             <span className="w-full truncate font-mono text-[9px] leading-tight">{appOf(pod)}</span>
         </button>

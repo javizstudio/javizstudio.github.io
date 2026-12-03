@@ -59,6 +59,15 @@ export const KINDS: KindInfo[] = [
     K("DaemonSet", "daemonsets", "apps/v1", true, ["ds"]),
     K("HorizontalPodAutoscaler", "horizontalpodautoscalers", "autoscaling/v2", true, ["hpa"]),
     K("Ingress", "ingresses", "networking.k8s.io/v1", true, ["ing"]),
+    K("PodDisruptionBudget", "poddisruptionbudgets", "policy/v1", true, ["pdb"]),
+    K("PersistentVolumeClaim", "persistentvolumeclaims", "v1", true, ["pvc"]),
+    K("PersistentVolume", "persistentvolumes", "v1", false, ["pv"]),
+    K("StorageClass", "storageclasses", "storage.k8s.io/v1", false, ["sc"]),
+    K("StatefulSet", "statefulsets", "apps/v1", true, ["sts"]),
+    K("Job", "jobs", "batch/v1", true),
+    K("CronJob", "cronjobs", "batch/v1", true, ["cj"]),
+    K("ResourceQuota", "resourcequotas", "v1", true, ["quota"]),
+    K("LimitRange", "limitranges", "v1", true, ["limits"]),
     K("Role", "roles", "rbac.authorization.k8s.io/v1", true),
     K("RoleBinding", "rolebindings", "rbac.authorization.k8s.io/v1", true),
     K("ClusterRole", "clusterroles", "rbac.authorization.k8s.io/v1", false),
@@ -235,3 +244,8 @@ export function publicView<T>(v: T): T {
 }
 
 export const NAME_RE = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
+
+// ---------- simulated wall clock ----------
+/** Simulated second 0 is this moment (UTC). */
+export const BASE_TIME = Date.UTC(2025, 0, 6, 9, 0, 0);
+export const wallClock = (now: number) => new Date(BASE_TIME + now * 1000);

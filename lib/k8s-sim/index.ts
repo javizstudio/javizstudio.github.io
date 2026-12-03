@@ -9,3 +9,5 @@ export { INSTANCE_TYPES, instanceType } from "./registry";
 export type { Line, Out } from "./kubectl";
 export { anyDeploymentReady } from "./controllers";
 export { KNOWN_REPOS } from "./helm";
+export { appAnswer, appProfile, upFor } from "./apps";
+export { disruptionsAllowed } from "./controllers";

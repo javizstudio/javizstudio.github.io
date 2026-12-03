@@ -8,12 +8,17 @@ export function prepareMission(c: Cluster, m: Mission) {
 }
 
 /** Play a mission's solve steps. Returns true once its check passes. */
-export function solveMission(shell: Shell, m: Mission, ticksPerStep = 12, maxTicks = 80): boolean {
+export function solveMission(shell: Shell, m: Mission, ticksPerStep = m.solveTicks ?? 12, maxTicks = 80): boolean {
     const c = shell.c;
     prepareMission(c, m);
     let last: ExecResult | undefined;
     const done = () => m.check(c, last);
     for (const step of m.solve) {
+        if (typeof step === "object") {
+            // wait (like a player watching kubectl get) until something has happened
+            for (let i = 0; i < 120 && !step.waitFor(c); i++) c.tick();
+            continue;
+        }
         const cmd = typeof step === "function" ? step(c) : step;
         if (typeof cmd === "string") last = shell.exec(cmd);
         if (done()) return true;

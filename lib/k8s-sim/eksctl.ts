@@ -1,4 +1,5 @@
 import type { Cluster } from "./cluster";
+import type { Obj } from "./model";
 import { fmtDate } from "./helm";
 import { parseArgs, flag, table, type Line, type Out } from "./kubectl";
 
@@ -39,5 +40,59 @@ export function eksctl(c: Cluster, tokens: string[]): Out {
         Object.assign(ng, next);
         return { ...base, lines: [log(c, `scaling nodegroup "${ng.name}" in cluster ${c.clusterName}`), log(c, "initiated scaling of nodegroup"), log(c, `to see the status of the scaling run: kubectl get nodes`)] };
     }
-    return fail("Try: eksctl get cluster | eksctl get nodegroup | eksctl scale nodegroup --cluster=my-cluster --name=workers --nodes=3");
+    if (what === "addon" || what === "addons") {
+        if (!cluster) return fail("Error: --cluster must be set");
+        if (verb === "get") {
+            return { ...base, lines: table([["NAME", "VERSION", "STATUS", "ISSUES", "IAMROLE"], ...c.addons.map((x) => [x.name, x.version, "ACTIVE", "0", x.name === "aws-ebs-csi-driver" ? "arn:aws:iam::111122223333:role/AmazonEKS_EBS_CSI_DriverRole" : ""])]) };
+        }
+        const name = flag(a, "name");
+        if (!name) return fail("Error: --name is required");
+        const known = ADDONS[name];
+        if (!known) return fail(`Error: addon "${name}" is not available for Kubernetes 1.30. Try: aws-ebs-csi-driver or eks-pod-identity-agent`);
+        if (verb === "create") {
+            if (c.addons.some((x) => x.name === name)) return fail(`Error: addon ${name} already exists`);
+            known.install(c);
+            c.addons.push({ name, version: known.version });
+            return {
+                ...base,
+                lines: [
+                    log(c, `Kubernetes version "1.30" in use by cluster "${c.clusterName}"`),
+                    log(c, `creating addon: ${name}`),
+                    log(c, `successfully created addon: ${name}`),
+                    ...(known.note ? [{ kind: "info" as const, text: known.note }] : []),
+                ],
+            };
+        }
+        if (verb === "delete") {
+            if (!c.addons.some((x) => x.name === name)) return fail(`Error: addon ${name} not found`);
+            c.addons = c.addons.filter((x) => x.name !== name);
+            for (const o of c.objs.filter((x) => x.metadata.labels?.["app.kubernetes.io/part-of"] === name)) c.remove(o);
+            return { ...base, lines: [log(c, `deleting addon: ${name}`), log(c, `deleted addon: ${name}`)] };
+        }
+    }
+    return fail("Try: eksctl get cluster | eksctl get nodegroup | eksctl scale nodegroup --cluster=my-cluster --name=workers --nodes=3 | eksctl create addon --name aws-ebs-csi-driver --cluster my-cluster");
 }
+
+// EKS add-ons the game knows how to install
+const ADDONS: Record<string, { version: string; install: (c: Cluster) => void; note?: string }> = {
+    "aws-ebs-csi-driver": {
+        version: "v1.35.0-eksbuild.1",
+        note: "In a real cluster the driver also needs an IAM role so it may create EBS volumes (--service-account-role-arn, or EKS Pod Identity). World 10 covers that. Here it's done for you.",
+        install: (c) => {
+            const labels = { "app.kubernetes.io/name": "aws-ebs-csi-driver", "app.kubernetes.io/part-of": "aws-ebs-csi-driver" };
+            const tpl = (app: string, cpu: string) => ({
+                metadata: { labels: { ...labels, app } },
+                spec: { containers: [{ name: "ebs-plugin", image: "public.ecr.aws/ebs-csi-driver/aws-ebs-csi-driver:v1.35.0", resources: { requests: { cpu, memory: "40Mi" } } }] },
+            });
+            c.create({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "ebs-csi-controller", namespace: "kube-system", labels } as unknown as Obj["metadata"], spec: { replicas: 2, selector: { matchLabels: { app: "ebs-csi-controller" } }, template: tpl("ebs-csi-controller", "10m") } });
+            c.create({ apiVersion: "apps/v1", kind: "DaemonSet", metadata: { name: "ebs-csi-node", namespace: "kube-system", labels } as unknown as Obj["metadata"], spec: { selector: { matchLabels: { app: "ebs-csi-node" } }, template: tpl("ebs-csi-node", "10m") } });
+        },
+    },
+    "eks-pod-identity-agent": {
+        version: "v1.3.2-eksbuild.2",
+        install: (c) => {
+            const labels = { "app.kubernetes.io/name": "eks-pod-identity-agent", "app.kubernetes.io/part-of": "eks-pod-identity-agent" };
+            c.create({ apiVersion: "apps/v1", kind: "DaemonSet", metadata: { name: "eks-pod-identity-agent", namespace: "kube-system", labels } as unknown as Obj["metadata"], spec: { selector: { matchLabels: { app: "eks-pod-identity-agent" } }, template: { metadata: { labels: { ...labels, app: "eks-pod-identity-agent" } }, spec: { containers: [{ name: "agent", image: "public.ecr.aws/eks/eks-pod-identity-agent:v0.1.10", resources: { requests: { cpu: "25m" } } }] } } } });
+        },
+    },
+};

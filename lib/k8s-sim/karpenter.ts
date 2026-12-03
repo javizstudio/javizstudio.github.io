@@ -6,6 +6,7 @@ import type { Cluster } from "./cluster";
 import { TICK_SECONDS } from "./cluster";
 import { parseCpu, parseMem, type Obj } from "./model";
 import { INSTANCE_TYPES, SPOT_DISCOUNT, allocatable, type InstanceType } from "./registry";
+import { requiredZone } from "./volumes";
 import { isDaemonPod, nodeAlloc, nodeReady, nodeUsage, podFitsNode, podRequests, podsOn, setCond, startDraining } from "./controllers";
 
 const CAPACITY = "karpenter.sh/capacity-type";
@@ -172,13 +173,15 @@ function provision(c: Cluster, pools: Obj[]) {
     const ov = dsOverhead(c);
     const sorted = [...pending].sort((a, b) => podRequests(b).cpu - podRequests(a).cpu);
     // Pods that pass the same pool + selector rules are packed together
-    const bins: { pool: Obj; sig: string; pods: Obj[]; cpu: number; mem: number }[] = [];
+    const bins: { pool: Obj; sig: string; zone?: string; pods: Obj[]; cpu: number; mem: number }[] = [];
     for (const pod of sorted) {
         const pool = [...pools]
             .sort((a, b) => (b.spec.weight ?? 0) - (a.spec.weight ?? 0))
             .find((p) => c.get("EC2NodeClass", undefined, p.spec.template.spec.nodeClassRef.name) && podEligible(p, pod));
         if (!pool) continue;
-        const sig = JSON.stringify(pod.spec.nodeSelector ?? {});
+        // Pods whose EBS volume lives in one zone need a node in that zone
+        const zone = requiredZone(c, pod);
+        const sig = JSON.stringify(pod.spec.nodeSelector ?? {}) + (zone ?? "");
         const req = podRequests(pod);
         const biggest = [...poolTypes(pool, pod.spec.nodeSelector)].sort((a, b) => b.vcpu - a.vcpu || b.memGiB - a.memGiB)[0];
         if (!biggest) continue;
@@ -192,7 +195,7 @@ function provision(c: Cluster, pools: Obj[]) {
             bin.pods.push(pod);
             bin.cpu += req.cpu;
             bin.mem += req.memory;
-        } else bins.push({ pool, sig, pods: [pod], cpu: req.cpu, mem: req.memory });
+        } else bins.push({ pool, sig, zone, pods: [pod], cpu: req.cpu, mem: req.memory });
     }
     for (const b of bins) {
         const pool = b.pool;
@@ -221,7 +224,7 @@ function provision(c: Cluster, pools: Obj[]) {
                     [POOL]: pool.metadata.name,
                     [CAPACITY]: ct,
                     "node.kubernetes.io/instance-type": choice.name,
-                    "topology.kubernetes.io/zone": ["us-east-1a", "us-east-1b", "us-east-1c"][Math.floor(c.rng() * 3)],
+                    "topology.kubernetes.io/zone": b.zone ?? ["us-east-1a", "us-east-1b", "us-east-1c"][Math.floor(c.rng() * 3)],
                 },
                 ownerReferences: [{ kind: "NodePool", name: pool.metadata.name, uid: pool.metadata.uid }],
             } as any,

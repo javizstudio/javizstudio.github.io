@@ -1,11 +1,24 @@
 // The pretend outside world: which container images exist and what EC2 instance types cost.
 
 export type ImageBehavior = "ok" | "exits" | "crashes";
-export type ImageCheck = { ok: true; behavior: ImageBehavior } | { ok: false; error: string };
+/** How a demo app behaves once it's running. Seconds are simulated seconds since the container started. */
+export type AppProfile = {
+    /** Seconds before it can serve requests (answers 503 until then) */
+    warmup?: number;
+    /** Seconds after which it hangs: still running, but requests time out */
+    freezeAfter?: number;
+    /** Memory it uses, in MiB. Above the container's memory limit it gets OOMKilled. */
+    memMi?: number;
+    /** HTTP paths it answers (others give 404). Defaults to "/" only, like nginx. */
+    paths?: string[];
+    /** Port it listens on */
+    port?: number;
+};
+export type ImageCheck = { ok: true; behavior: ImageBehavior; app: AppProfile } | { ok: false; error: string };
 
 const anyVersion = /^(latest|v?\d+(\.\d+){0,2}([-.][\w.]+)?)$/;
 
-type Repo = { tags: string[] | RegExp; behavior: ImageBehavior };
+type Repo = { tags: string[] | RegExp; behavior: ImageBehavior; app?: AppProfile };
 const REPOS: Record<string, Repo> = {
     nginx: { tags: ["latest", "alpine", "1.25", "1.26", "1.27", "stable"], behavior: "ok" },
     httpd: { tags: ["latest", "2.4"], behavior: "ok" },
@@ -15,6 +28,12 @@ const REPOS: Record<string, Repo> = {
     // a demo app that always fails on start, for debugging practice
     "captain/broken-app": { tags: ["latest", "1.0"], behavior: "crashes" },
     "captain/shop": { tags: ["latest", "1.0", "2.0"], behavior: "ok" },
+    // An API that needs 90 s to load its cache before it can answer
+    "captain/slow-api": { tags: ["latest", "1.0"], behavior: "ok", app: { warmup: 90, paths: ["/", "/ready", "/healthz"] } },
+    // A cart service with a bug: after 60 s it deadlocks and stops answering
+    "captain/stuck-app": { tags: ["latest", "1.0"], behavior: "ok", app: { freezeAfter: 60, paths: ["/", "/ready", "/healthz"] } },
+    // A report builder that needs about 300 MiB of memory
+    "captain/report": { tags: ["latest", "1.0"], behavior: "ok", app: { memMi: 300, paths: ["/", "/healthz"] } },
     "eks/aws-load-balancer-controller": { tags: anyVersion, behavior: "ok" },
     "metrics-server/metrics-server": { tags: anyVersion, behavior: "ok" },
     "karpenter/controller": { tags: anyVersion, behavior: "ok" },
@@ -22,6 +41,8 @@ const REPOS: Record<string, Repo> = {
     "eks/kube-proxy": { tags: anyVersion, behavior: "ok" },
     "coredns/coredns": { tags: anyVersion, behavior: "ok" },
     "eks/coredns": { tags: anyVersion, behavior: "ok" },
+    "ebs-csi-driver/aws-ebs-csi-driver": { tags: anyVersion, behavior: "ok" },
+    "eks/eks-pod-identity-agent": { tags: anyVersion, behavior: "ok" },
 };
 
 /** Registry hosts are ignored: "public.ecr.aws/eks/foo" and "eks/foo" are the same repo here. */
@@ -42,7 +63,7 @@ export function checkImage(image: string): ImageCheck {
     if (!r) return { ok: false, error: `repository does not exist or may require authorization: server message: insufficient_scope: authorization failed (${repo})` };
     const good = Array.isArray(r.tags) ? r.tags.includes(tag) : r.tags.test(tag);
     if (!good) return { ok: false, error: `manifest for ${repo}:${tag} not found: manifest unknown: manifest unknown` };
-    return { ok: true, behavior: r.behavior };
+    return { ok: true, behavior: r.behavior, app: r.app ?? {} };
 }
 
 export const imageRepo = (image: string) => splitImage(image).repo;

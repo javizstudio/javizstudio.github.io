@@ -3,8 +3,11 @@
 
 import type { Cluster } from "./cluster";
 import { TICK_SECONDS } from "./cluster";
-import { curl } from "./http";
-import { endpointsFor, ingressClassOf, podActive, podReady, revisionOf, isDaemonPod, podsOn } from "./controllers";
+import { podExec } from "./podshell";
+import { commandPlan, jobFinished } from "./workloads";
+import { checkImage } from "./registry";
+import { pvOf } from "./volumes";
+import { endpointsFor, evictFrom, ingressClassOf, podReady, revisionOf, isDaemonPod, podsOn } from "./controllers";
 import {
     KINDS,
     KubeError,
@@ -17,6 +20,7 @@ import {
     type KindInfo,
     type Obj,
 } from "./model";
+import { appProfile, upFor } from "./apps";
 import { ADMIN, authorize, forbiddenMessage, identityFor, type Identity } from "./rbac";
 import { YamlError, parseAll, stringify } from "./yaml";
 
@@ -39,7 +43,7 @@ const VALUE_FLAGS = new Set([
     "namespace", "output", "selector", "filename", "container", "label-columns", "as", "as-group", "context", "type", "image", "replicas", "port", "target-port", "name",
     "min", "max", "cpu-percent", "from-literal", "requests", "limits", "verb", "resource", "resource-name", "role", "clusterrole", "user", "group", "serviceaccount", "rule", "class",
     "to-revision", "tail", "field-selector", "patch", "env", "from", "restart", "current-replicas", "tcp", "cluster", "nodes", "nodes-min", "nodes-max", "region", "set", "set-string",
-    "version", "repo", "timeout", "sort-by", "dry-run", "request-timeout", "since",
+    "version", "repo", "timeout", "sort-by", "dry-run", "request-timeout", "since", "min-available", "max-unavailable", "hard", "schedule",
 ]);
 
 export type Args = { pos: string[]; flags: Record<string, string[]> };
@@ -165,6 +169,45 @@ const PRINTERS: Record<string, Printer> = {
         head: ["NAME", "CLASS", "HOSTS", "ADDRESS", "PORTS", "AGE"],
         row: (i, c) => [i.metadata.name, ingressClassOf(i) ?? "<none>", ingressHosts(i), lbHost(i) ?? "", "80", age(c, i)],
     },
+    PodDisruptionBudget: {
+        head: ["NAME", "MIN AVAILABLE", "MAX UNAVAILABLE", "ALLOWED DISRUPTIONS", "AGE"],
+        row: (o, c) => [o.metadata.name, o.spec.minAvailable === undefined ? "N/A" : String(o.spec.minAvailable), o.spec.maxUnavailable === undefined ? "N/A" : String(o.spec.maxUnavailable), String(o.status?.disruptionsAllowed ?? 0), age(c, o)],
+    },
+    ResourceQuota: {
+        head: ["NAME", "AGE", "REQUEST", "LIMIT"],
+        row: (o, c) => {
+            const keys = Object.keys(o.spec.hard);
+            const fmt = (ks: string[]) => ks.map((k) => `${k}: ${o.status?.used?.[k] ?? 0}/${o.spec.hard[k]}`).join(", ");
+            return [o.metadata.name, age(c, o), fmt(keys.filter((k) => !k.startsWith("limits."))), fmt(keys.filter((k) => k.startsWith("limits.")))];
+        },
+    },
+    LimitRange: { head: ["NAME", "CREATED AT"], row: (o, c) => [o.metadata.name, stamp(c, o)] },
+    PersistentVolumeClaim: {
+        head: ["NAME", "STATUS", "VOLUME", "CAPACITY", "ACCESS MODES", "STORAGECLASS", "AGE"],
+        row: (o, c) => [o.metadata.name, o.status?.phase ?? "Pending", o.spec.volumeName ?? "", o.status?.capacity?.storage ?? "", accessShort(o.spec.accessModes), o.spec.storageClassName ?? "<unset>", age(c, o)],
+    },
+    PersistentVolume: {
+        head: ["NAME", "CAPACITY", "ACCESS MODES", "RECLAIM POLICY", "STATUS", "CLAIM", "STORAGECLASS", "AGE"],
+        row: (o, c) => [o.metadata.name, o.spec.capacity?.storage ?? "", accessShort(o.spec.accessModes), o.spec.persistentVolumeReclaimPolicy, o.status?.phase ?? "", o.spec.claimRef ? `${o.spec.claimRef.namespace}/${o.spec.claimRef.name}` : "", o.spec.storageClassName ?? "", age(c, o)],
+    },
+    StorageClass: {
+        head: ["NAME", "PROVISIONER", "RECLAIMPOLICY", "VOLUMEBINDINGMODE", "ALLOWVOLUMEEXPANSION", "AGE"],
+        row: (o, c) => [o.metadata.name + (o.metadata.annotations?.["storageclass.kubernetes.io/is-default-class"] === "true" ? " (default)" : ""), o.provisioner, o.reclaimPolicy, o.volumeBindingMode, String(!!o.allowVolumeExpansion), age(c, o)],
+    },
+    StatefulSet: { head: ["NAME", "READY", "AGE"], row: (o, c) => [o.metadata.name, `${o.status?.readyReplicas ?? 0}/${o.spec.replicas}`, age(c, o)] },
+    Job: {
+        head: ["NAME", "STATUS", "COMPLETIONS", "DURATION", "AGE"],
+        row: (o, c) => {
+            const done = jobFinished(o);
+            const status = done === "Complete" ? "Complete" : done === "Failed" ? "Failed" : "Running";
+            const dur = o.status?.startTime === undefined ? "" : fmtAge((o.status.completionTime ?? c.now) - o.status.startTime);
+            return [o.metadata.name, status, `${o.status?.succeeded ?? 0}/${o.spec.completions}`, dur, age(c, o)];
+        },
+    },
+    CronJob: {
+        head: ["NAME", "SCHEDULE", "TIMEZONE", "SUSPEND", "ACTIVE", "LAST SCHEDULE", "AGE"],
+        row: (o, c) => [o.metadata.name, o.spec.schedule, "<none>", o.spec.suspend ? "True" : "False", String(o.status?.active?.length ?? 0), o.status?.lastScheduleTime === undefined ? "<none>" : fmtAge(c.now - o.status.lastScheduleTime), age(c, o)],
+    },
     Role: { head: ["NAME", "CREATED AT"], row: (o, c) => [o.metadata.name, stamp(c, o)] },
     ClusterRole: { head: ["NAME", "CREATED AT"], row: (o, c) => [o.metadata.name, stamp(c, o)] },
     RoleBinding: {
@@ -189,6 +232,8 @@ const PRINTERS: Record<string, Printer> = {
         row: (o, c) => [o.metadata.name, o.metadata.labels!["node.kubernetes.io/instance-type"], o.metadata.labels!["karpenter.sh/capacity-type"], o.metadata.labels!["topology.kubernetes.io/zone"], o.status?.nodeName ?? "", o.status?.conditions?.find((x: any) => x.type === "Ready")?.status ?? "Unknown", age(c, o)],
     },
 };
+
+const accessShort = (modes: string[] = []) => modes.map((m) => ({ ReadWriteOnce: "RWO", ReadOnlyMany: "ROX", ReadWriteMany: "RWX", ReadWriteOncePod: "RWOP" })[m] ?? m).join(",");
 
 function subjectColumns(o: Obj): string[] {
     const by = (k: string) => o.subjects.filter((s: any) => s.kind === k).map((s: any) => (k === "ServiceAccount" ? `${s.namespace ?? o.metadata.namespace}/${s.name}` : s.name)).join(",");
@@ -237,7 +282,7 @@ const errPrefix = (e: KubeError) => `Error from server (${e.reason}): ${e.messag
 function targets(pos: string[]): { kinds: KindInfo[]; names: string[]; all: boolean } {
     const [first, ...rest] = pos;
     if (!first) throw new KubeError("You must specify the type of resource to get. Use \"kubectl api-resources\" for a complete list of supported resources.", "BadRequest");
-    if (first === "all") return { kinds: ["Pod", "Service", "DaemonSet", "Deployment", "ReplicaSet", "HorizontalPodAutoscaler"].map(infoFor), names: [], all: true };
+    if (first === "all") return { kinds: ["Pod", "Service", "DaemonSet", "Deployment", "ReplicaSet", "StatefulSet", "HorizontalPodAutoscaler", "CronJob", "Job"].map(infoFor), names: [], all: true };
     if (first.includes("/")) {
         const [k, n] = first.split("/");
         const kind = kindOf(k);
@@ -381,7 +426,7 @@ function describeObj(ctx: Ctx, o: Obj): Line[] {
             const co = o.spec.containers[0];
             const st = o.status;
             const waiting = st._stage === "creating" || st._stage === "errpull" || st._stage === "backoff" || st._stage === "crashloop";
-            const state = !st._stage || st._stage === "terminating" ? ["    State:          Pending"] : st._stage === "running" ? ["    State:          Running", `      Started:      ${fmtAge(c.now - (st.startTime ?? c.now))} ago`] : st._stage === "crash" || st._stage === "crashloop" ? ["    State:          Waiting", `      Reason:       ${st.reason}`, "    Last State:     Terminated", `      Reason:       ${st._exit === 0 ? "Completed" : "Error"}`, `      Exit Code:    ${st._exit ?? 1}`] : ["    State:          Waiting", `      Reason:       ${st.reason}`];
+            const state = !st._stage || st._stage === "terminating" ? ["    State:          Pending"] : st._stage === "running" ? ["    State:          Running", `      Started:      ${fmtAge(c.now - (st._startedAt ?? st.startTime ?? c.now))} ago`, ...(st.restartCount ? ["    Last State:     Terminated", `      Reason:       ${st._lastReason ?? "Error"}`, `      Exit Code:    ${st._exit ?? 137}`] : [])] : st._stage === "crash" || st._stage === "crashloop" ? ["    State:          Waiting", `      Reason:       ${st.reason}`, "    Last State:     Terminated", `      Reason:       ${st._lastReason ?? (st._exit === 0 ? "Completed" : "Error")}`, `      Exit Code:    ${st._exit ?? 1}`] : ["    State:          Waiting", `      Reason:       ${st.reason}`];
             void waiting;
             const own = m.ownerReferences?.[0];
             return [
@@ -397,12 +442,17 @@ function describeObj(ctx: Ctx, o: Obj): Line[] {
                 out(`    Image:          ${co.image}`),
                 ...state.map(out),
                 out(`    Ready:          ${podReady(o) ? "True" : "False"}`),
+                ...(["livenessProbe", "readinessProbe"] as const).filter((k) => co[k]).map((k) => {
+                    const p = co[k];
+                    return out(`    ${k === "livenessProbe" ? "Liveness: " : "Readiness:"}      http-get http://:${p.httpGet?.port ?? 80}${p.httpGet?.path ?? "/"} delay=${p.initialDelaySeconds ?? 0}s timeout=${p.timeoutSeconds ?? 1}s period=${p.periodSeconds ?? 10}s #failure=${p.failureThreshold ?? 3}`);
+                }),
                 out(`    Restart Count:  ${st.restartCount ?? 0}`),
                 ...(co.resources?.limits ? [out("    Limits:"), ...Object.entries(co.resources.limits).map(([k, v]) => out(`      ${k}:  ${v}`))] : []),
                 ...(co.resources?.requests ? [out("    Requests:"), ...Object.entries(co.resources.requests).map(([k, v]) => out(`      ${k}:  ${v}`))] : []),
                 ...describeEvents(c, o),
                 ...(st.reason === "ImagePullBackOff" || st.reason === "ErrImagePull" ? [info("The Events show why: the image can't be pulled (wrong name or tag).")] : []),
-                ...(st.reason === "CrashLoopBackOff" ? [info("The container starts, exits, and Kubernetes keeps restarting it. Check the exit code above and the logs.")] : []),
+                ...(st.reason === "CrashLoopBackOff" && st._lastReason === "OOMKilled" ? [info("Last State says OOMKilled (exit code 137): the app used more memory than its limit, so the kernel killed it.")] : []),
+                ...(st.reason === "CrashLoopBackOff" && st._lastReason !== "OOMKilled" ? [info("The container starts, exits, and Kubernetes keeps restarting it. Check the exit code above and the logs.")] : []),
                 ...(st._unsched ? [info("The pod is Pending because no node has room or matches. Read the FailedScheduling event for the exact reason.")] : []),
             ];
         }
@@ -458,6 +508,61 @@ function describeObj(ctx: Ctx, o: Obj): Line[] {
                 ...((o.status?.conditions ?? []).some((x: any) => x.reason === "FailedGetResourceMetric") ? [info("The autoscaler can't read CPU usage. It needs the metrics-server add-on, and the pods need a CPU request (kubectl set resources).")] : []),
             ];
         }
+        case "PersistentVolumeClaim": {
+            const users = c.list("Pod", m.namespace).filter((p) => (p.spec.volumes ?? []).some((v: any) => v.persistentVolumeClaim?.claimName === m.name)).map((p) => p.metadata.name);
+            const pv = pvOf(c, o);
+            return [
+                ...head([
+                    kv("StorageClass", o.spec.storageClassName ?? ""),
+                    kv("Status", o.status?.phase ?? "Pending"),
+                    kv("Volume", o.spec.volumeName ?? ""),
+                    kv("Labels", labelStr(m.labels)),
+                    kv("Annotations", Object.entries(m.annotations ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n" + " ".repeat(18)) || "<none>"),
+                    kv("Capacity", o.status?.capacity?.storage ?? ""),
+                    kv("Access Modes", accessShort(o.spec.accessModes)),
+                    ...(pv ? [kv("Zone", pv.spec.nodeAffinity?.required?.nodeSelectorTerms?.[0]?.matchExpressions?.[0]?.values?.[0] ?? "")] : []),
+                    kv("Used By", users.join(", ") || "<none>"),
+                ]),
+                ...describeEvents(c, o),
+            ];
+        }
+        case "Job": {
+            const pods = c.ownedBy(o, "Pod");
+            const failed = pods.filter((p) => p.status?.phase === "Failed").length;
+            return [
+                ...head([
+                    kv("Labels", labelStr(m.labels)),
+                    kv("Parallelism", o.spec.parallelism),
+                    kv("Completions", o.spec.completions),
+                    kv("Backoff Limit", o.spec.backoffLimit),
+                    kv("Pods Statuses", `${o.status?.active ?? 0} Active (${o.status?.ready ?? 0} Ready) / ${o.status?.succeeded ?? 0} Succeeded / ${failed} Failed`),
+                    out("Pod Template:"),
+                    out(`  Containers:`),
+                    ...o.spec.template.spec.containers.flatMap((x: any) => [out(`   ${x.name}:`), out(`    Image:      ${x.image}`), ...(x.command ? [out(`    Command:    ${x.command.join(" ")}`)] : [])]),
+                    out(`  Restart Policy: ${o.spec.template.spec.restartPolicy}`),
+                    ...((o.status?.conditions ?? []).map((x: any) => kv("Condition", `${x.type}${x.reason ? " (" + x.reason + ")" : ""}`))),
+                ]),
+                ...describeEvents(c, o),
+            ];
+        }
+        case "ResourceQuota":
+            return [
+                ...head([]),
+                ...table([["Resource", "Used", "Hard"], ["--------", "----", "----"], ...Object.keys(o.spec.hard).map((k) => [k, String(o.status?.used?.[k] ?? 0), String(o.spec.hard[k])])]),
+            ];
+        case "PodDisruptionBudget":
+            return [
+                ...head([
+                    kv(o.spec.minAvailable !== undefined ? "Min available" : "Max unavailable", o.spec.minAvailable ?? o.spec.maxUnavailable),
+                    kv("Selector", labelStr(o.spec.selector?.matchLabels)),
+                    out("Status:"),
+                    out(`    Allowed disruptions:  ${o.status?.disruptionsAllowed ?? 0}`),
+                    out(`    Current:              ${o.status?.currentHealthy ?? 0}`),
+                    out(`    Desired:              ${o.status?.desiredHealthy ?? 0}`),
+                    out(`    Total:                ${o.status?.expectedPods ?? 0}`),
+                ]),
+                ...describeEvents(c, o),
+            ];
         case "Namespace":
             return [kv("Name", m.name), kv("Labels", labelStr(m.labels)), kv("Status", o.metadata.deletionTimestamp ? "Terminating" : "Active"), ...describeEvents(c, o)];
         default: {
@@ -627,6 +732,57 @@ function buildCreate(ctx: Ctx, sub: string, rest: string[]): Obj {
                 roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: crole ? "ClusterRole" : "Role", name: crole ?? role },
                 subjects,
             } as unknown as Obj;
+        }
+        case "poddisruptionbudget":
+        case "pdb": {
+            need("pdb web-pdb --selector=app=web --min-available=2");
+            const sel = flag(args, "selector");
+            const min = flag(args, "min-available");
+            const max = flag(args, "max-unavailable");
+            if (!sel) throw new KubeError("error: a selector must be specified: --selector=app=web", "BadRequest");
+            if ((min === undefined) === (max === undefined)) throw new KubeError("error: exactly one of --min-available or --max-unavailable must be set", "BadRequest");
+            const matchLabels = Object.fromEntries(splitList(sel).map((kv) => kv.split("=")));
+            const val = (v: string) => (v.endsWith("%") ? v : Number(v));
+            return { apiVersion: "policy/v1", kind: "PodDisruptionBudget", metadata: meta(), spec: { selector: { matchLabels }, ...(min !== undefined ? { minAvailable: val(min) } : { maxUnavailable: val(max!) }) } } as unknown as Obj;
+        }
+        case "job": {
+            need("job backup --image=busybox -- sh -c \"echo hi\"");
+            const from = flag(args, "from");
+            if (from) {
+                const [k, n] = from.split("/");
+                if (kindOf(k)?.kind !== "CronJob") throw new KubeError("error: --from must be cronjob/<name>", "BadRequest");
+                const cj = ctx.c.get("CronJob", ns, n);
+                if (!cj) throw new KubeError(`cronjobs.batch "${n}" not found`, "NotFound");
+                return { ...clone(cj.spec.jobTemplate), apiVersion: "batch/v1", kind: "Job", metadata: { name, annotations: { "cronjob.kubernetes.io/instantiate": "manual" } }, spec: clone(cj.spec.jobTemplate.spec) } as unknown as Obj;
+            }
+            const image = flag(args, "image");
+            if (!image) throw new KubeError('error: required flag(s) "image" not set', "BadRequest");
+            const dd = rest.indexOf("--");
+            const command = dd >= 0 ? rest.slice(dd + 1) : undefined;
+            return { apiVersion: "batch/v1", kind: "Job", metadata: meta(), spec: { template: { spec: { containers: [{ name, image, ...(command?.length ? { command } : {}), resources: {} }], restartPolicy: "Never" } } } } as unknown as Obj;
+        }
+        case "cronjob":
+        case "cj": {
+            need('cronjob nightly --image=busybox --schedule="*/1 * * * *" -- sh -c "echo hi"');
+            const image = flag(args, "image");
+            const schedule = flag(args, "schedule");
+            if (!image) throw new KubeError('error: required flag(s) "image" not set', "BadRequest");
+            if (!schedule) throw new KubeError('error: required flag(s) "schedule" not set', "BadRequest");
+            const dd = rest.indexOf("--");
+            const command = dd >= 0 ? rest.slice(dd + 1) : undefined;
+            return {
+                apiVersion: "batch/v1",
+                kind: "CronJob",
+                metadata: meta(),
+                spec: { schedule, jobTemplate: { metadata: { name }, spec: { template: { spec: { containers: [{ name, image, ...(command?.length ? { command } : {}), resources: {} }], restartPolicy: "OnFailure" } } } } },
+            } as unknown as Obj;
+        }
+        case "quota":
+        case "resourcequota": {
+            need("quota team-quota --hard=pods=4,requests.cpu=2");
+            const hard = Object.fromEntries(splitList(flag(args, "hard")).map((kv) => kv.split("=")));
+            if (Object.keys(hard).length === 0) throw new KubeError("error: --hard is required, e.g. --hard=pods=4,requests.cpu=2", "BadRequest");
+            return { apiVersion: "v1", kind: "ResourceQuota", metadata: meta(), spec: { hard } } as unknown as Obj;
         }
         case "ingress":
         case "ing": {
@@ -959,13 +1115,16 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
                 const kind = kindOf(k);
                 const owner = kind ? c.get(kind.kind, ns, n) : undefined;
                 if (!owner) throw new KubeError(`${k}s "${n}" not found`, "NotFound");
-                const pods = owner.kind === "Deployment" ? c.list("Pod", ns).filter((p) => Object.entries(owner.spec.selector.matchLabels).every(([lk, lv]) => p.metadata.labels?.[lk] === lv)) : [];
+                const pods =
+                    owner.kind === "Deployment"
+                        ? c.list("Pod", ns).filter((p) => Object.entries(owner.spec.selector.matchLabels).every(([lk, lv]) => p.metadata.labels?.[lk] === lv))
+                        : c.ownedBy(owner, "Pod").sort((a, b) => b.metadata.creationTimestamp - a.metadata.creationTimestamp);
                 pod = pods.find(podReady) ?? pods[0];
                 if (pod) lines.push(info(`Found ${pods.length} pod(s), using pod/${pod.metadata.name}`));
             } else pod = c.get("Pod", ns, first.replace(/^pod\//, ""));
             if (!pod) throw new KubeError(`pods "${first}" not found`, "NotFound");
             must(ctx, "get", infoFor("Pod"), ns, pod.metadata.name);
-            lines.push(...podLogs(pod, flag(args, "tail")));
+            lines.push(...podLogs(c, pod, flag(args, "tail")));
             return;
         }
 
@@ -978,14 +1137,12 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
             if (!podName || cmd.length === 0) throw new KubeError("error: Try: kubectl exec <pod> -- curl http://web", "BadRequest");
             if (!pod) throw new KubeError(`pods "${podName}" not found`, "NotFound");
             must(ctx, "create", infoFor("Pod"), ns, podName);
-            if (!podReady(pod)) throw new KubeError(`error: unable to upgrade connection: container not found ("${pod.spec.containers[0].name}")`, "BadRequest");
-            if (cmd[0] === "curl") {
-                const r = curl(c, cmd.slice(1), { inCluster: true, ns });
-                ctx.extra.http = r.http;
-                lines.push(...r.lines);
-            } else if (cmd[0] === "hostname") lines.push(out(pod.metadata.name));
-            else if (cmd[0] === "env") lines.push(...outs(`HOSTNAME=${pod.metadata.name}\nKUBERNETES_SERVICE_HOST=172.20.0.1\nKUBERNETES_SERVICE_PORT=443`));
-            else lines.push(out(`OCI runtime exec failed: "${cmd[0]}" is not available in this practice terminal. Try: curl, hostname, env`));
+            if (pod.status?._stage !== "running") throw new KubeError(`error: unable to upgrade connection: container not found ("${pod.spec.containers[0].name}")`, "BadRequest");
+            const r = podExec(c, pod, cmd, ns);
+            ctx.extra.exec = r.info;
+            if (r.info.http) ctx.extra.http = r.info.http;
+            lines.push(...r.lines);
+            if (r.lines.some((l) => l.kind === "err")) throw new KubeError("command terminated with exit code 1", "Error");
             return;
         }
 
@@ -1024,16 +1181,23 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
                 const ds = podsOn(c, node).filter(isDaemonPod).map((p) => p.metadata.name);
                 throw new KubeError(`error: cannot delete DaemonSet-managed Pods (use --ignore-daemonsets to ignore): ${ds.map((n) => "kube-system/" + n).join(", ")}`, "BadRequest");
             }
-            const moving = podsOn(c, node).filter((p) => !isDaemonPod(p) && podActive(p));
             c.update("Node", undefined, name, (n) => (n.spec.unschedulable = true));
-            lines.push(out(`node/${name} cordoned`), out(`WARNING: ignoring DaemonSet-managed Pods: ${podsOn(c, node).filter(isDaemonPod).map((p) => "kube-system/" + p.metadata.name).join(", ")}`));
-            for (const p of moving) {
-                lines.push(out(`evicting pod ${p.metadata.namespace}/${p.metadata.name}`));
-                c.remove(p);
-            }
-            lines.push(out(`node/${name} drained`));
+            lines.push(out(`node/${name} cordoned`), out(`Warning: ignoring DaemonSet-managed Pods: ${podsOn(c, node).filter(isDaemonPod).map((p) => "kube-system/" + p.metadata.name).join(", ")}`));
+            const r = evictFrom(c, node);
+            for (const p of r.evicted) lines.push(out(`evicting pod ${p.metadata.namespace}/${p.metadata.name}`));
+            for (const p of r.evicted) lines.push(out(`pod/${p.metadata.name} evicted`));
             ctx.extra.drained = name;
-            c.counters.drains = (c.counters.drains ?? 0) + 1;
+            if (r.blocked.length === 0) {
+                lines.push(out(`node/${name} drained`));
+                c.counters.drains = (c.counters.drains ?? 0) + 1;
+                return;
+            }
+            node.status._evicting = true;
+            for (const b of r.blocked) {
+                lines.push({ kind: "err", text: `error when evicting pods/"${b.pod.metadata.name}" -n "${b.pod.metadata.namespace}" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.` });
+            }
+            lines.push(info(`PodDisruptionBudget ${r.blocked[0].pdb.metadata.name} protects these pods. kubectl drain keeps retrying: each time a replacement pod is Ready somewhere else, the next one can go. Watch with kubectl get pods -o wide and kubectl get pdb.`));
+            ctx.extra.blocked = r.blocked.length;
             return;
         }
 
@@ -1092,17 +1256,31 @@ function deploymentStuck(c: Cluster, d: Obj): string | undefined {
     return bad?.status.reason;
 }
 
-function podLogs(pod: Obj, tail?: string): Line[] {
+function podLogs(c: Cluster, pod: Obj, tail?: string): Line[] {
     const st = pod.status;
     if (!pod.spec.nodeName || st._stage === "creating" || st._stage === "errpull" || st._stage === "backoff") {
         return [{ kind: "err", text: `Error from server (BadRequest): container "${pod.spec.containers[0].name}" in pod "${pod.metadata.name}" is waiting to start: ${st._stage === "backoff" || st._stage === "errpull" ? "trying and failing to pull image" : "ContainerCreating"}` }];
     }
+    if ((st.reason === "CrashLoopBackOff" || st.reason === "OOMKilled") && st._lastReason === "OOMKilled") {
+        return [out("starting report builder"), out("loading 1.2 million rows into memory..."), out("allocated 128Mi... 192Mi... 256Mi..."), info("The log just stops: the kernel killed the process for using too much memory. kubectl describe pod shows OOMKilled.")];
+    }
+    const image = pod.spec.containers[0].image;
+    const shellPlan = checkImage(image).ok && (checkImage(image) as { behavior: string }).behavior === "exits" ? commandPlan(pod.spec.containers[0]) : null;
+    if (shellPlan) return shellPlan.echoes.length ? shellPlan.echoes.map(out) : [out("(no output)")];
     if (st.reason === "CrashLoopBackOff" || st.reason === "Error") {
         return st._exit === 0
             ? [out("(no output)"), info("The container ran and exited at once without printing anything. Try kubectl describe pod to see the exit code.")]
             : [out("panic: cannot connect to database: connection refused"), out("goroutine 1 [running]:"), out("main.main()\n\t/app/main.go:21 +0x7c"), info("The app crashed on start. The error above is the reason.")];
     }
-    const repo = pod.spec.containers[0].image;
+    const repo = image;
+    const app = appProfile(pod);
+    if (app.warmup !== undefined || app.freezeAfter !== undefined) {
+        const t = upFor(c, pod);
+        const lines = ["api starting, loading cache..."];
+        if (app.warmup !== undefined) lines.push(t >= app.warmup ? "cache loaded, ready to serve" : `cache ${Math.min(99, Math.round((t / app.warmup) * 100))}% loaded`);
+        if (app.freezeAfter !== undefined) lines.push("listening on :80", ...(t >= app.freezeAfter ? ["acquiring lock for order table...", "(nothing printed since: the app is stuck waiting for a lock)"] : ['"GET /cart" 200']));
+        return lines.map(out);
+    }
     const all = repo.includes("karpenter")
         ? ['{"level":"INFO","message":"discovered cluster","cluster":"my-cluster"}', '{"level":"INFO","message":"waiting for NodePool"}']
         : repo.includes("load-balancer")
@@ -1131,7 +1309,7 @@ export function kubectl(c: Cluster, tokens: string[]): Out {
         res.extra = ctx.extra;
     } catch (e) {
         if (e instanceof KubeError) {
-            const text = e.message.startsWith("error:") ? e.message : errPrefix(e);
+            const text = e.message.startsWith("error:") || e.reason === "Error" ? e.message : errPrefix(e);
             res.lines = [...ctx.lines, ...text.split("\n").map((t) => ({ kind: "err" as const, text: t }))];
             res.ok = false;
             res.extra = { ...ctx.extra, reason: e.reason };

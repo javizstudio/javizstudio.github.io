@@ -17,6 +17,11 @@ It is a teaching model, not real Kubernetes, but it follows the real control loo
 | `yaml.ts` | YAML reader/writer for manifests |
 | `shell.ts` | The terminal: quotes, pipes (`grep`, `wc`, `head`, `tail`), `> file`, `ls`, `cat`, `traffic` |
 | `registry.ts` | Which images exist (and how they behave) and EC2 instance types with prices |
+| `apps.ts` | How demo apps answer HTTP and probes: warm-up time, freezing, memory use |
+| `volumes.ts` | StorageClasses, PVCs, EBS PersistentVolumes (zones, WaitForFirstConsumer, Multi-Attach), files inside pods |
+| `workloads.ts` | StatefulSets, Jobs, CronJobs, and how a busybox command runs over time |
+| `podshell.ts` | Commands inside a pod for `kubectl exec`: `echo >`, `cat`, `ls`, `env`, `df`, `curl` |
+| `eksctl.ts` | Node groups and EKS add-ons (`eksctl create addon`) |
 
 ## Using it
 

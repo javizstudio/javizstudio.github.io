@@ -1,7 +1,9 @@
 // Missions for EKS Captain. They run on the offline engine in lib/k8s-sim.
 // Each mission has a check (is the goal met?) and solve steps (used by tests and by "jump to world").
 
-import { Cluster, podActive, podReady, anyDeploymentReady, authorize, identityFor, infoFor, type ExecResult, type Obj } from "@/lib/k8s-sim";
+import { Cluster, podActive, podReady, anyDeploymentReady, authorize, identityFor, infoFor, parseMem, upFor, type ExecResult, type Obj } from "@/lib/k8s-sim";
+
+type ExecInfo = { pod: string; podUid: string; read?: string; readOk?: boolean; storage?: string };
 
 export const WORLDS = [
     { icon: "🌱", title: "Basics" },
@@ -11,15 +13,18 @@ export const WORLDS = [
     { icon: "⎈", title: "Helm" },
     { icon: "🔐", title: "RBAC" },
     { icon: "🚀", title: "Autoscaling & Karpenter" },
+    { icon: "❤️", title: "Healthy apps" },
+    { icon: "💾", title: "Storage & batch" },
 ] as const;
 
 export const RANKS = [
     { from: 0, icon: "🧒", title: "Deckhand" },
     { from: 6, icon: "⛵", title: "Sailor" },
     { from: 12, icon: "🧭", title: "Navigator" },
-    { from: 18, icon: "🗺", title: "First Mate" },
-    { from: 25, icon: "⚓", title: "Captain" },
-    { from: 33, icon: "🎖", title: "Admiral" },
+    { from: 20, icon: "🗺", title: "First Mate" },
+    { from: 30, icon: "⚓", title: "Captain" },
+    { from: 40, icon: "🎖", title: "Admiral" },
+    { from: 49, icon: "🌟", title: "Fleet Admiral" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -28,7 +33,7 @@ export function rankFor(completed: number, total: number) {
 }
 
 /** A solve step is a command, or a function that returns a command (or edits a file and returns nothing). */
-export type Step = string | ((c: Cluster) => string | void);
+export type Step = string | ((c: Cluster) => string | void) | { waitFor: (c: Cluster) => boolean };
 
 export type Mission = {
     id: string;
@@ -45,6 +50,8 @@ export type Mission = {
     /** Files put in the Files tab when the mission starts */
     files?: Record<string, string>;
     solve: Step[];
+    /** Ticks to wait after each solve step (default 12). Lower it when timing matters. */
+    solveTicks?: number;
 };
 
 // ---------- helpers ----------
@@ -68,6 +75,30 @@ const httpOk = (r?: ExecResult) => r?.extra?.http?.status === 200;
 const groupNodes = (c: Cluster) => c.list("Node").filter((n) => n.metadata.labels?.["eks.amazonaws.com/nodegroup"]);
 const karpenterNodes = (c: Cluster) => c.list("Node").filter((n) => n.metadata.labels?.["karpenter.sh/nodepool"]);
 const can = (c: Cluster, user: string, verb: string, kind: string, ns: string) => authorize(c, identityFor(user), verb, infoFor(kind), ns);
+
+const tpl = (c: Cluster, ns: string, name: string) => dep(c, ns, name)?.spec.template.spec.containers[0];
+const webPod = (c: Cluster) => firstPod(c, "default", "web");
+const restarts = (c: Cluster, ns: string, app: string) => Math.max(0, ...podsOf(c, ns, app).map((p) => p.status?.restartCount ?? 0));
+/** The node running the most web pods: draining it is the interesting case. */
+function busiestWebNode(c: Cluster): string {
+    const count: Record<string, number> = {};
+    for (const p of podsOf(c, "default", "web")) if (p.spec.nodeName) count[p.spec.nodeName] = (count[p.spec.nodeName] ?? 0) + 1;
+    return Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "<node-name>";
+}
+const cordoned = (c: Cluster) => c.list("Node").find((n) => n.spec.unschedulable && !n.status._draining);
+
+const execOf = (r?: ExecResult) => r?.extra?.exec as ExecInfo | undefined;
+const lastWrite = (c: Cluster, path: string) => c.memo.writes?.[path] as { pod: string; podUid: string; storage: string } | undefined;
+/** The file was read back in a different pod from the one that wrote it. */
+const readInNewPod = (c: Cluster, r: ExecResult | undefined, path: string) => {
+    const e = execOf(r);
+    const w = lastWrite(c, path);
+    return r?.verb === "exec" && e?.read === path && !!w && w.podUid !== e.podUid;
+};
+const writerAlive = (c: Cluster, path: string) => c.objs.some((o) => o.kind === "Pod" && o.metadata.uid === lastWrite(c, path)?.podUid && !o.metadata.deletionTimestamp);
+const pvc = (c: Cluster, ns: string, name: string) => c.get("PersistentVolumeClaim", ns, name);
+const jobDone = (c: Cluster, ns: string, name: string) => c.get("Job", ns, name)?.status?.conditions?.find((x: { status: string }) => x.status === "True")?.type as string | undefined;
+const notesPod = (c: Cluster) => firstPod(c, "default", "notes");
 
 // ---------- files the missions hand to the player ----------
 const SHOP_SVC = `# A teammate wrote this Service for the shop. Apply it, then test it.
@@ -181,6 +212,271 @@ spec:
   securityGroupSelectorTerms:
   - tags:
       karpenter.sh/discovery: my-cluster
+`;
+
+
+const API_PROBE = `# The api with a readiness probe: Kubernetes asks /ready before sending traffic.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+      - name: slow-api
+        image: captain/slow-api:1.0
+        ports:
+        - containerPort: 80
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 80
+          periodSeconds: 5
+          failureThreshold: 3
+`;
+
+const CART_PROBES = `# The cart with two probes:
+#   readiness: stop sending traffic while it doesn't answer
+#   liveness:  restart the container when it stops answering
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart
+  labels:
+    app: cart
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cart
+  template:
+    metadata:
+      labels:
+        app: cart
+    spec:
+      containers:
+      - name: stuck-app
+        image: captain/stuck-app:1.0
+        ports:
+        - containerPort: 80
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 80
+          periodSeconds: 5
+          failureThreshold: 1
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 3
+`;
+
+const REPORT = `# The nightly report builder. It needs about 300Mi of memory.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report
+  labels:
+    app: report
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: report
+  template:
+    metadata:
+      labels:
+        app: report
+    spec:
+      containers:
+      - name: report
+        image: captain/report:1.0
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+`;
+
+const LIMITS = `# Defaults for every container in team-a that doesn't set its own.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: team-a
+spec:
+  limits:
+  - type: Container
+    defaultRequest:
+      cpu: 250m
+      memory: 64Mi
+    default:
+      cpu: 500m
+      memory: 128Mi
+`;
+
+const NOTES = `# A tiny notes app. It writes to /tmp, which lives inside the container.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes
+  labels:
+    app: notes
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notes
+  template:
+    metadata:
+      labels:
+        app: notes
+    spec:
+      containers:
+      - name: notes
+        image: busybox:1.36
+        command: ["sh", "-c", "sleep infinity"]
+`;
+
+const PVC = `# Ask for a 1Gi disk. No storageClassName: use the cluster's default class.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: notes-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+`;
+
+const GP3 = `# EBS gp3 disks through the EBS CSI driver, marked as the default class.
+# WaitForFirstConsumer: create the disk only when a pod needs it, in that pod's zone.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+parameters:
+  type: gp3
+  encrypted: "true"
+`;
+
+const NOTES_PVC = `# notes, now with its data on the EBS disk at /data.
+# Recreate: stop the old pod before starting the new one. An EBS disk
+# (ReadWriteOnce) can only be attached to one node at a time.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes
+  labels:
+    app: notes
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: notes
+  template:
+    metadata:
+      labels:
+        app: notes
+    spec:
+      containers:
+      - name: notes
+        image: busybox:1.36
+        command: ["sh", "-c", "sleep infinity"]
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: notes-data
+`;
+
+const REDIS = `# A headless Service (clusterIP: None) gives each pod a stable DNS name: redis-0.redis
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  clusterIP: None
+  selector:
+    app: redis
+  ports:
+  - port: 6379
+---
+# A StatefulSet: pods named redis-0, redis-1, started in order, each with its own disk.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+spec:
+  serviceName: redis
+  replicas: 2
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7.2
+        ports:
+        - containerPort: 6379
+        volumeMounts:
+        - name: data
+          mountPath: /data
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 1Gi
+`;
+
+const JOB_FAIL = `# A database migration that can't reach the database.
+# backoffLimit: 2 means try again at most 2 times.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: migrate
+        image: busybox:1.36
+        command: ["sh", "-c", "echo connecting to database...; sleep 5; echo ERROR connection refused; exit 1"]
 `;
 
 export const missions: Mission[] = [
@@ -771,7 +1067,7 @@ export const missions: Mission[] = [
         world: 6,
         icon: "🏁",
         title: "Leave it tidy",
-        story: "Final mission, Captain! Load balancers cost money every hour. Uninstall the blog, delete the shop namespace (that deletes everything inside it, including its ALB), and the web LoadBalancer Service.",
+        story: "Last mission of this world, Captain! Load balancers cost money every hour. Uninstall the blog, delete the shop namespace (that deletes everything inside it, including its ALB), and the web LoadBalancer Service.",
         goal: "Uninstall blog, delete namespace shop and delete Service web in default.",
         hint: (c) => {
             if (c.releases.some((r) => r.name === "blog")) return "helm uninstall blog -n shop";
@@ -782,6 +1078,323 @@ export const missions: Mission[] = [
         learned: "Deleting a namespace deletes everything inside it. Clean up what you don't need: it's the habit that keeps cloud bills small.",
         quiz: { question: "Deleting a namespace also deletes…", options: ["Everything inside it", "Only its pods", "Nothing"], answer: 0 },
         solve: ["helm uninstall blog -n shop", "kubectl delete namespace shop", "kubectl delete service web -n default"],
+    },
+    // ================= World 8: Healthy apps =================
+    {
+        id: "notready",
+        world: 7,
+        icon: "🐢",
+        title: "Not ready yet",
+        story:
+            "You deleted the shop namespace, so switch kubectl back to default first. Then launch a new api. It needs about 90 seconds to load its cache, and until then it answers 503. Watch what Kubernetes does with it.",
+        goal: "Create deployment api (image captain/slow-api:1.0, 2 pods), expose it on port 80, and curl it from a web pod straight away.",
+        hint: (c) => {
+            if (c.currentNamespace !== "default") return "kubectl config set-context --current --namespace=default";
+            if (!dep(c, "default", "api")) return "kubectl create deployment api --image=captain/slow-api:1.0 --replicas=2";
+            if (!c.get("Service", "default", "api")) return "kubectl expose deployment api --port=80";
+            if (podsOf(c, "default", "api").every((p) => upFor(c, p) >= 90)) return "kubectl rollout restart deployment api";
+            return `kubectl exec ${webPod(c)} -- curl http://api`;
+        },
+        check: (_c, r) => r?.verb === "exec" && r.extra?.http?.status === 503 && String(r.extra?.http?.pod ?? "").startsWith("api-"),
+        learned: "kubectl get pods said READY 1/1, yet the api answered 503. Without a readiness probe, Kubernetes counts a pod as ready the moment its process starts.",
+        quiz: { question: "Without a readiness probe, a pod gets traffic…", options: ["As soon as its container starts", "Only after it's warmed up", "Never"], answer: 0 },
+        solve: ["kubectl config set-context --current --namespace=default", "kubectl create deployment api --image=captain/slow-api:1.0 --replicas=2", "kubectl expose deployment api --port=80", (c) => `kubectl exec ${webPod(c)} -- curl http://api`],
+        solveTicks: 2,
+    },
+    {
+        id: "readiness",
+        world: 7,
+        icon: "🚦",
+        title: "Readiness probe",
+        story:
+            "Teach Kubernetes to ask before sending traffic. api.yaml adds a readinessProbe: every 5 s the kubelet calls /ready. Apply it and watch the rollout: each new pod shows 0/1 until its cache is loaded, and only then is an old pod removed.",
+        goal: "Apply api.yaml and wait for the rollout to finish.",
+        hint: (c) => (tpl(c, "default", "api")?.readinessProbe ? "kubectl get pods -l app=api" : "kubectl apply -f api.yaml"),
+        check: (c) => !!tpl(c, "default", "api")?.readinessProbe && settled(c, "default", "api"),
+        learned: "Not-ready pods are left out of the Service's endpoints, so no visitor ever hit a cold pod. Rollouts wait for readiness too.",
+        quiz: { question: "A pod fails its readiness probe. What happens?", options: ["It stops getting traffic", "It's restarted", "The node is replaced"], answer: 0 },
+        files: { "api.yaml": API_PROBE },
+        solve: ["kubectl apply -f api.yaml"],
+    },
+    {
+        id: "frozen",
+        world: 7,
+        icon: "🥶",
+        title: "Frozen",
+        story:
+            "The cart service has a bug: after about a minute it deadlocks. The process keeps running but never answers. Launch it, wait a minute, then try it.",
+        goal: "Create deployment cart (image captain/stuck-app:1.0, 2 pods), expose it on port 80, wait, then curl http://cart from a web pod until it times out.",
+        hint: (c) => {
+            if (!dep(c, "default", "cart")) return "kubectl create deployment cart --image=captain/stuck-app:1.0 --replicas=2";
+            if (!c.get("Service", "default", "cart")) return "kubectl expose deployment cart --port=80";
+            return `kubectl exec ${webPod(c)} -- curl http://cart`;
+        },
+        check: (_c, r) => r?.verb === "exec" && !!r.extra?.http?.timeout && String(r.extra?.http?.pod ?? "").startsWith("cart-"),
+        learned: "kubectl get pods shows Running, READY 1/1, 0 restarts. As far as Kubernetes knows, everything is fine. It needs a way to check that the app still answers.",
+        quiz: { question: "Why didn't Kubernetes restart the frozen app?", options: ["The process was still running", "It was out of memory", "The node was full"], answer: 0 },
+        solve: ["kubectl create deployment cart --image=captain/stuck-app:1.0 --replicas=2", "kubectl expose deployment cart --port=80", (c) => `kubectl exec ${webPod(c)} -- curl http://cart`],
+    },
+    {
+        id: "liveness",
+        world: 7,
+        icon: "💓",
+        title: "Liveness probe",
+        story:
+            "cart.yaml adds two probes. The readiness probe takes a frozen pod out of the Service. The liveness probe restarts it after 3 failed checks. Apply it, wait for a freeze, and watch the RESTARTS column.",
+        goal: "Apply cart.yaml and wait until a cart pod has been restarted by its liveness probe.",
+        hint: (c) => (tpl(c, "default", "cart")?.livenessProbe ? "kubectl get pods -l app=cart" : "kubectl apply -f cart.yaml"),
+        check: (c) => !!tpl(c, "default", "cart")?.livenessProbe && podsOf(c, "default", "cart").some((p) => p.spec.containers[0].livenessProbe && (p.status?.restartCount ?? 0) >= 1),
+        learned: "The kubelet killed and restarted the stuck container (see the Unhealthy and Killing events in describe). Liveness buys time, but RESTARTS climbing means the bug still needs fixing.",
+        quiz: { question: "What does a failing liveness probe do?", options: ["Restarts the container", "Deletes the Deployment", "Adds a node"], answer: 0 },
+        files: { "cart.yaml": CART_PROBES },
+        solve: ["kubectl apply -f cart.yaml", { waitFor: (c) => restarts(c, "default", "cart") >= 1 }],
+    },
+    {
+        id: "oom",
+        world: 7,
+        icon: "🧠",
+        title: "OOMKilled",
+        story:
+            "The nightly report needs about 300Mi of memory, but report.yaml caps it at 128Mi. A memory limit is a hard wall: cross it and the kernel kills the process. Apply it, find out why it crashes, and fix it.",
+        goal: "Apply report.yaml, find the reason with describe, then raise limits.memory to 512Mi and apply again.",
+        hint: (c) => {
+            if (!dep(c, "default", "report")) return "kubectl apply -f report.yaml";
+            if (parseMem(tpl(c, "default", "report")?.resources?.limits?.memory) < 300) {
+                const p = broken(c, "default", "report")[0];
+                return p ? `kubectl describe pod ${p.metadata.name}  (then change memory: 128Mi to memory: 512Mi under limits in report.yaml, Save, apply)` : "kubectl get pods -l app=report";
+            }
+            return "kubectl apply -f report.yaml";
+        },
+        check: (c) => parseMem(tpl(c, "default", "report")?.resources?.limits?.memory) >= 300 && settled(c, "default", "report") && broken(c, "default", "report").length === 0,
+        learned: "Last State said OOMKilled, exit code 137. Requests are for scheduling (how much to reserve). Limits are the ceiling: going over the memory limit kills the container.",
+        quiz: { question: "Exit code 137 with reason OOMKilled means…", options: ["The container used more memory than its limit", "The image is missing", "The probe failed"], answer: 0 },
+        files: { "report.yaml": REPORT },
+        solve: [
+            "kubectl apply -f report.yaml",
+            (c) => `kubectl describe pod ${broken(c, "default", "report")[0]?.metadata.name ?? firstPod(c, "default", "report", false)}`,
+            (c) => void c.writeFile("report.yaml", c.files["report.yaml"].replace("memory: 128Mi", "memory: 512Mi")),
+            "kubectl apply -f report.yaml",
+        ],
+    },
+    {
+        id: "pdb",
+        world: 7,
+        icon: "🛡",
+        title: "Disruption budget",
+        story:
+            "Time to patch a node. kubectl drain evicts every pod on it. If web has 2 pods there, both could vanish at once. A PodDisruptionBudget says how many must stay up, and drain respects it.",
+        goal: "Create PDB web-pdb (app=web, min 2 available), drain the node with the most web pods, then uncordon it.",
+        hint: (c) => {
+            if (!c.get("PodDisruptionBudget", "default", "web-pdb")) return "kubectl create pdb web-pdb --selector=app=web --min-available=2";
+            const n = cordoned(c);
+            if (n && n.status._evicting) return "kubectl get pdb";
+            if (n) return `kubectl uncordon ${n.metadata.name}`;
+            return `kubectl drain ${busiestWebNode(c)} --ignore-daemonsets`;
+        },
+        check: (c) => !!c.get("PodDisruptionBudget", "default", "web-pdb") && (c.counters.drains ?? 0) >= 1 && !c.list("Node").some((n) => n.spec.unschedulable && !n.status._draining) && settled(c, "default", "web"),
+        learned: "drain waited: it evicted one web pod, waited for its replacement to become Ready on another node, then evicted the next. Karpenter and managed node groups also respect PDBs when they remove nodes.",
+        quiz: { question: "With 3 web pods and minAvailable 2, how many can drain evict at once?", options: ["1", "2", "3"], answer: 0 },
+        solve: [
+            "kubectl create pdb web-pdb --selector=app=web --min-available=2",
+            (c) => `kubectl drain ${busiestWebNode(c)} --ignore-daemonsets`,
+            { waitFor: (c) => !c.list("Node").some((n) => n.status._evicting && !n.status._draining) },
+            (c) => `kubectl uncordon ${cordoned(c)?.metadata.name}`,
+        ],
+    },
+    {
+        id: "quota",
+        world: 7,
+        icon: "💳",
+        title: "Team budget",
+        story:
+            "Team A gets its own namespace with a budget: at most 4 pods and 2 CPUs of requests. A ResourceQuota enforces it when pods are created. Then deploy 6 nginx pods there and see what happens.",
+        goal: "Create namespace team-a, quota team-quota (pods=4, requests.cpu=2), deployment app with 6 nginx pods, then find out why no pods exist.",
+        hint: (c) => {
+            if (!c.namespaceExists("team-a")) return "kubectl create namespace team-a";
+            if (!c.get("ResourceQuota", "team-a", "team-quota")) return "kubectl create quota team-quota --hard=pods=4,requests.cpu=2 -n team-a";
+            if (!dep(c, "team-a", "app")) return "kubectl create deployment app --image=nginx --replicas=6 -n team-a";
+            return "kubectl describe rs -n team-a";
+        },
+        check: (c, r) =>
+            !!c.get("ResourceQuota", "team-a", "team-quota") &&
+            !!dep(c, "team-a", "app") &&
+            podsOf(c, "team-a", "app").length === 0 &&
+            !!r?.ok &&
+            r.ns === "team-a" &&
+            ((r.verb === "describe" && r.resource === "replicasets") || (r.verb === "get" && r.resource === "events")),
+        learned: 'FailedCreate: "must specify requests.cpu". When a quota limits CPU, every pod must say how much CPU it needs, and these nginx pods don\'t.',
+        quiz: { question: "Why were no pods created?", options: ["The quota needs every pod to set a CPU request", "The image is wrong", "The nodes are full"], answer: 0 },
+        solve: [
+            "kubectl create namespace team-a",
+            "kubectl create quota team-quota --hard=pods=4,requests.cpu=2 -n team-a",
+            "kubectl create deployment app --image=nginx --replicas=6 -n team-a",
+            "kubectl describe rs -n team-a",
+        ],
+    },
+    {
+        id: "limitrange",
+        world: 7,
+        icon: "📐",
+        title: "Sensible defaults",
+        story: "You could add requests to every Deployment, or give the namespace defaults. A LimitRange fills in requests and limits for containers that leave them out. limits.yaml is ready.",
+        goal: "Apply limits.yaml and get app pods running in team-a.",
+        hint: (c) => (c.get("LimitRange", "team-a", "defaults") ? "kubectl describe quota -n team-a" : "kubectl apply -f limits.yaml"),
+        check: (c) => podsOf(c, "team-a", "app").filter(podReady).length === 4 && dep(c, "team-a", "app")?.spec.replicas === 6,
+        learned: "Pods got cpu 250m by default, and 4 started. The other 2 are blocked by pods=4: describe quota shows 4/4 used. Quotas plus LimitRanges let many teams share one cluster safely.",
+        quiz: { question: "What does a LimitRange do here?", options: ["Fills in default requests and limits", "Deletes big pods", "Adds nodes"], answer: 0 },
+        files: { "limits.yaml": LIMITS },
+        solve: ["kubectl apply -f limits.yaml"],
+    },
+    // ================= World 9: Storage & batch =================
+    {
+        id: "vanish",
+        world: 8,
+        icon: "🫥",
+        title: "Data that vanishes",
+        story:
+            "A container's files live in a scratch layer that is thrown away with the container. Run the notes app from notes.yaml, save a note inside its pod, replace the pod, and look for the note.",
+        goal: "Apply notes.yaml, write a note to /tmp/notes.txt, delete the pod, then cat the file in the new pod.",
+        hint: (c) => {
+            if (!dep(c, "default", "notes")) return "kubectl apply -f notes.yaml";
+            if (!lastWrite(c, "/tmp/notes.txt")) return `kubectl exec ${notesPod(c)} -- sh -c "echo buy milk > /tmp/notes.txt"`;
+            if (writerAlive(c, "/tmp/notes.txt")) return `kubectl delete pod ${lastWrite(c, "/tmp/notes.txt")!.pod}`;
+            return `kubectl exec ${notesPod(c)} -- cat /tmp/notes.txt`;
+        },
+        check: (c, r) => readInNewPod(c, r, "/tmp/notes.txt") && execOf(r)?.readOk === false,
+        learned: "The note is gone. Pods are disposable: anything a pod must keep has to live on a volume outside the container.",
+        quiz: { question: "You write a file inside a container. The pod is replaced. The file is…", options: ["Gone", "Copied to the new pod", "Saved in etcd"], answer: 0 },
+        files: { "notes.yaml": NOTES },
+        solve: ["kubectl apply -f notes.yaml", (c) => `kubectl exec ${notesPod(c)} -- sh -c "echo buy milk > /tmp/notes.txt"`, (c) => `kubectl delete pod ${notesPod(c)}`, (c) => `kubectl exec ${notesPod(c)} -- cat /tmp/notes.txt`],
+    },
+    {
+        id: "claim",
+        world: 8,
+        icon: "🧾",
+        title: "Ask for a disk",
+        story:
+            "A PersistentVolumeClaim (PVC) asks for storage: 'I need 1Gi'. Kubernetes finds or creates a disk to match. Apply pvc.yaml and see what happens on a fresh EKS 1.30 cluster.",
+        goal: "Apply pvc.yaml, then describe the claim to find out why it stays Pending.",
+        hint: (c) => (pvc(c, "default", "notes-data") ? "kubectl describe pvc notes-data" : "kubectl apply -f pvc.yaml"),
+        check: (c, r) => !!pvc(c, "default", "notes-data") && pvc(c, "default", "notes-data")!.status?.phase !== "Bound" && r?.verb === "describe" && r.resource === "persistentvolumeclaims",
+        learned: '"no storage class is set". kubectl get sc shows gp2, but since EKS 1.30 it isn\'t the default, and it needs the EBS CSI driver anyway.',
+        quiz: { question: "What does a PVC do?", options: ["Asks for storage of a size and access mode", "Creates a node", "Backs up a pod"], answer: 0 },
+        files: { "pvc.yaml": PVC },
+        solve: ["kubectl apply -f pvc.yaml", "kubectl describe pvc notes-data"],
+    },
+    {
+        id: "csi",
+        world: 8,
+        icon: "🔌",
+        title: "The EBS CSI driver",
+        story:
+            "On EKS, disks are EBS volumes, and Kubernetes creates them through the EBS CSI driver, an EKS add-on. Install it, then add gp3.yaml: a default StorageClass for gp3 disks.",
+        goal: "Install the aws-ebs-csi-driver add-on and apply gp3.yaml.",
+        hint: (c) => (!c.addons.some((a) => a.name === "aws-ebs-csi-driver") ? "eksctl create addon --name aws-ebs-csi-driver --cluster my-cluster" : c.get("StorageClass", undefined, "gp3") ? "kubectl get pvc" : "kubectl apply -f gp3.yaml"),
+        check: (c) => anyDeploymentReady(c, "ebs-csi-controller") && c.get("StorageClass", undefined, "gp3")?.metadata.annotations?.["storageclass.kubernetes.io/is-default-class"] === "true" && pvc(c, "default", "notes-data")?.spec.storageClassName === "gp3",
+        learned: "The waiting claim picked up the new default class by itself. It's still Pending, on purpose: WaitForFirstConsumer waits for a pod, so the disk is made in that pod's availability zone.",
+        quiz: { question: "Why wait for the first pod before creating the EBS disk?", options: ["An EBS disk only works in one availability zone", "It's cheaper to wait", "Pods can't start without it"], answer: 0 },
+        files: { "gp3.yaml": GP3 },
+        solve: ["eksctl create addon --name aws-ebs-csi-driver --cluster my-cluster", "kubectl apply -f gp3.yaml"],
+    },
+    {
+        id: "mount",
+        world: 8,
+        icon: "💽",
+        title: "Data that stays",
+        story: "notes-pvc.yaml mounts the claim at /data. Apply it, save a note in /data, replace the pod again, and read the note.",
+        goal: "Apply notes-pvc.yaml, write to /data/notes.txt, delete the pod, then cat the file in the new pod.",
+        hint: (c) => {
+            if (!tpl(c, "default", "notes")?.volumeMounts) return "kubectl apply -f notes-pvc.yaml";
+            if (lastWrite(c, "/data/notes.txt")?.storage !== "pv") return `kubectl exec ${notesPod(c)} -- sh -c "echo buy milk > /data/notes.txt"`;
+            if (writerAlive(c, "/data/notes.txt")) return `kubectl delete pod ${lastWrite(c, "/data/notes.txt")!.pod}`;
+            return `kubectl exec ${notesPod(c)} -- cat /data/notes.txt`;
+        },
+        check: (c, r) => readInNewPod(c, r, "/data/notes.txt") && execOf(r)?.readOk === true && execOf(r)?.storage === "pv",
+        learned: "The note survived: it lives on an EBS volume (kubectl get pv), not in the pod. Delete the pod as often as you like and the data stays.",
+        quiz: { question: "Where did the note live this time?", options: ["On an EBS volume", "In the container image", "In a ConfigMap"], answer: 0 },
+        files: { "notes-pvc.yaml": NOTES_PVC },
+        solve: [
+            "kubectl apply -f notes-pvc.yaml",
+            { waitFor: (c) => podsOf(c, "default", "notes").length === 1 && podsOf(c, "default", "notes").every(podReady) && !!tpl(c, "default", "notes")?.volumeMounts },
+            (c) => `kubectl exec ${notesPod(c)} -- sh -c "echo buy milk > /data/notes.txt"`,
+            (c) => `kubectl delete pod ${notesPod(c)}`,
+            { waitFor: (c) => podsOf(c, "default", "notes").some(podReady) },
+            (c) => `kubectl exec ${notesPod(c)} -- cat /data/notes.txt`,
+        ],
+    },
+    {
+        id: "statefulset",
+        world: 8,
+        icon: "🗄",
+        title: "StatefulSet",
+        story: "Databases need more than a disk: each copy needs its own disk and a name that never changes. That's a StatefulSet. redis.yaml runs 2 Redis pods. Watch them start one after the other.",
+        goal: "Apply redis.yaml and wait until both Redis pods are Ready.",
+        hint: (c) => (c.get("StatefulSet", "default", "redis") ? "kubectl get pods,pvc -l app=redis" : "kubectl apply -f redis.yaml"),
+        check: (c) => c.get("StatefulSet", "default", "redis")?.status?.readyReplicas === 2 && ["data-redis-0", "data-redis-1"].every((n) => pvc(c, "default", n)?.status?.phase === "Bound"),
+        learned: "redis-0 started first, and redis-1 only once redis-0 was Ready. Each got its own claim (data-redis-0, data-redis-1). The headless Service gives them DNS names like redis-0.redis.",
+        quiz: { question: "What's special about StatefulSet pods?", options: ["Stable names and their own disks", "They never restart", "They skip the scheduler"], answer: 0 },
+        files: { "redis.yaml": REDIS },
+        solve: ["kubectl apply -f redis.yaml"],
+    },
+    {
+        id: "identity",
+        world: 8,
+        icon: "🪪",
+        title: "Same name, same disk",
+        story: "Mark redis-0 as the leader by writing a file to its disk. Then delete redis-0. A Deployment would make a pod with a new random name. What does the StatefulSet do?",
+        goal: 'Write "leader" to /data/role.txt in redis-0, delete redis-0, then read the file again in the new redis-0.',
+        hint: (c) => {
+            if (lastWrite(c, "/data/role.txt")?.pod !== "redis-0") return 'kubectl exec redis-0 -- sh -c "echo leader > /data/role.txt"';
+            if (writerAlive(c, "/data/role.txt")) return "kubectl delete pod redis-0";
+            return "kubectl exec redis-0 -- cat /data/role.txt";
+        },
+        check: (c, r) => readInNewPod(c, r, "/data/role.txt") && execOf(r)?.pod === "redis-0" && execOf(r)?.readOk === true,
+        learned: "The new pod got the same name, redis-0, and the same disk, data-redis-0. That's why databases run as StatefulSets.",
+        quiz: { question: "redis-0 is deleted. The new pod is called…", options: ["redis-0", "redis-2", "a random name"], answer: 0 },
+        solve: ['kubectl exec redis-0 -- sh -c "echo leader > /data/role.txt"', "kubectl delete pod redis-0", { waitFor: (c) => !!c.get("Pod", "default", "redis-0") && podReady(c.get("Pod", "default", "redis-0")!) }, "kubectl exec redis-0 -- cat /data/role.txt"],
+    },
+    {
+        id: "job",
+        world: 8,
+        icon: "📦",
+        title: "Run to completion",
+        story: "Not everything runs forever. A backup should run once, finish, and stop. A Job runs pods until they succeed.",
+        goal: "Create a Job called backup, wait for it to complete, then read its logs.",
+        hint: (c) => (c.get("Job", "default", "backup") ? (jobDone(c, "default", "backup") ? "kubectl logs job/backup" : "kubectl get jobs") : 'kubectl create job backup --image=busybox -- sh -c "echo backing up the database; sleep 10; echo backup done"'),
+        check: (c, r) => jobDone(c, "default", "backup") === "Complete" && r?.verb === "logs" && !!r.ok,
+        learned: "The pod ran its command and stopped with status Completed. The Job shows 1/1 completions. Unlike a Deployment, nothing restarts it.",
+        quiz: { question: "When the Job's pod finishes successfully…", options: ["It stays Completed", "It's restarted", "The Job runs it again"], answer: 0 },
+        solve: ['kubectl create job backup --image=busybox -- sh -c "echo backing up the database; sleep 10; echo backup done"', { waitFor: (c) => jobDone(c, "default", "backup") === "Complete" }, "kubectl logs job/backup"],
+    },
+    {
+        id: "jobfail",
+        world: 8,
+        icon: "🔁",
+        title: "When jobs fail",
+        story: "job-fail.yaml is a migration that can't reach the database. A Job retries failed pods, but only up to backoffLimit times. Apply it and watch the attempts.",
+        goal: "Apply job-fail.yaml, wait until the Job gives up, then describe it.",
+        hint: (c) => (c.get("Job", "default", "migrate") ? (jobDone(c, "default", "migrate") ? "kubectl describe job migrate" : "kubectl get pods -l job-name=migrate") : "kubectl apply -f job-fail.yaml"),
+        check: (c, r) => jobDone(c, "default", "migrate") === "Failed" && r?.verb === "describe" && r.resource === "jobs",
+        learned: "3 pods failed (the first try plus 2 retries), then the Job stopped with BackoffLimitExceeded. kubectl logs on a failed pod shows the real error.",
+        quiz: { question: "With backoffLimit: 2, how many pods run before the Job gives up?", options: ["3", "2", "Forever"], answer: 0 },
+        files: { "job-fail.yaml": JOB_FAIL },
+        solve: ["kubectl apply -f job-fail.yaml", { waitFor: (c) => jobDone(c, "default", "migrate") === "Failed" }, "kubectl describe job migrate"],
+    },
+    {
+        id: "cronjob",
+        world: 8,
+        icon: "⏰",
+        title: "Every night (or every minute)",
+        story: 'A CronJob makes a Job on a schedule, written in cron format. "0 2 * * *" means every day at 02:00. For practice, use "*/1 * * * *": every minute.',
+        goal: "Create CronJob nightly-backup that runs every minute, and wait for 2 runs to complete.",
+        hint: (c) => (c.get("CronJob", "default", "nightly-backup") ? "kubectl get cronjobs,jobs" : 'kubectl create cronjob nightly-backup --image=busybox --schedule="*/1 * * * *" -- sh -c "echo backup done"'),
+        check: (c) => {
+            const cj = c.get("CronJob", "default", "nightly-backup");
+            return !!cj && c.ownedBy(cj, "Job").filter((j) => j.status?.conditions?.some((x: { type: string }) => x.type === "Complete")).length >= 2;
+        },
+        learned: "Each run is a new Job named after the scheduled minute. Old Jobs are cleaned up (successfulJobsHistoryLimit: 3). Run one now with kubectl create job --from=cronjob/nightly-backup manual-run.",
+        quiz: { question: 'What does the schedule "0 2 * * *" mean?', options: ["Every day at 02:00", "Every 2 minutes", "Twice a day"], answer: 0 },
+        solve: ['kubectl create cronjob nightly-backup --image=busybox --schedule="*/1 * * * *" -- sh -c "echo backup done"', { waitFor: (c) => c.ownedBy(c.get("CronJob", "default", "nightly-backup")!, "Job").filter((j) => j.status?.conditions?.some((x: { type: string }) => x.type === "Complete")).length >= 2 }],
     },
 ];
 
