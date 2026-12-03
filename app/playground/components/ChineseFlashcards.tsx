@@ -10,15 +10,25 @@ const noopSubscribe = () => () => {};
 type LevelFilter = "hsk1" | "hsk2" | "all";
 
 const levelOptions: { id: LevelFilter; label: string; hint: string }[] = [
-    { id: "hsk1", label: "HSK 1", hint: "150 starter words" },
-    { id: "hsk2", label: "HSK 1 + 2", hint: "all 300 HSK words" },
+    { id: "hsk1", label: "HSK 1", hint: "starter words first" },
+    { id: "hsk2", label: "HSK 1 + 2", hint: "all 300 HSK words first" },
     { id: "all", label: "All words", hint: "HSK + fun extras" },
 ];
 
+// Every topic shows at least this many cards. If a level has fewer words in a
+// topic (e.g. Colors has only 4 HSK words), it is topped up with HSK 2 words
+// first, then extra words. Each card's badge still shows its real level.
+const MIN_CARDS = 10;
+
 function cardsFor(t: Topic, level: LevelFilter): Card[] {
     if (level === "all") return t.cards;
-    if (level === "hsk1") return t.cards.filter((c) => c.hsk === 1);
-    return t.cards.filter((c) => c.hsk !== undefined);
+    const inLevel = (c: Card) => (level === "hsk1" ? c.hsk === 1 : c.hsk !== undefined);
+    const main = t.cards.filter(inLevel);
+    if (main.length >= MIN_CARDS) return main;
+    const rest = t.cards
+        .filter((c) => !inLevel(c))
+        .sort((a, b) => (a.hsk ?? 3) - (b.hsk ?? 3)); // HSK 2 before extras
+    return [...main, ...rest.slice(0, MIN_CARDS - main.length)];
 }
 
 function shuffle<T>(items: T[]): T[] {

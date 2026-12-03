@@ -54,6 +54,8 @@ export const topics: Topic[] = [
             w("喂", "wèi", "hello? (on the phone)", "📞", 1),
             w("早上好", "zǎoshang hǎo", "good morning", "🌅"),
             w("晚安", "wǎn'ān", "good night", "🌙"),
+            w("好久不见", "hǎojiǔ bú jiàn", "long time no see", "🤗"),
+            w("生日快乐", "shēngrì kuàilè", "happy birthday", "🎂"),
         ],
     },
     {
@@ -86,6 +88,9 @@ export const topics: Topic[] = [
             w("女", "nǚ", "female / girl", "🚺", 2),
             w("孩子", "háizi", "child", "🧒", 2),
             w("服务员", "fúwùyuán", "waiter", "🧑‍🍳", 2),
+            w("警察", "jǐngchá", "police officer", "👮"),
+            w("农民", "nóngmín", "farmer", "🧑‍🌾"),
+            w("司机", "sījī", "driver", "🚖"),
         ],
     },
     {
@@ -139,6 +144,9 @@ export const topics: Topic[] = [
             w("黄色", "huángsè", "yellow", "🟡"),
             w("紫色", "zǐsè", "purple", "🟣"),
             w("橙色", "chéngsè", "orange", "🟠"),
+            w("粉色", "fěnsè", "pink", "🩷"),
+            w("灰色", "huīsè", "grey", "🩶"),
+            w("棕色", "zōngsè", "brown", "🟤"),
         ],
     },
 
@@ -155,6 +163,11 @@ export const topics: Topic[] = [
             w("马", "mǎ", "horse", "🐴"),
             w("兔子", "tùzi", "rabbit", "🐰"),
             w("老虎", "lǎohǔ", "tiger", "🐯"),
+            w("牛", "niú", "cow", "🐮"),
+            w("羊", "yáng", "sheep", "🐑"),
+            w("猪", "zhū", "pig", "🐷"),
+            w("鸡", "jī", "chicken", "🐔"),
+            w("猴子", "hóuzi", "monkey", "🐵"),
         ],
     },
     {
@@ -188,6 +201,9 @@ export const topics: Topic[] = [
             w("橙子", "chéngzi", "orange", "🍊"),
             w("桃子", "táozi", "peach", "🍑"),
             w("芒果", "mángguǒ", "mango", "🥭"),
+            w("梨", "lí", "pear", "🍐"),
+            w("菠萝", "bōluó", "pineapple", "🍍"),
+            w("柠檬", "níngméng", "lemon", "🍋"),
         ],
     },
     {
@@ -219,6 +235,10 @@ export const topics: Topic[] = [
             w("帽子", "màozi", "hat", "🧢"),
             w("袜子", "wàzi", "socks", "🧦"),
             w("眼镜", "yǎnjìng", "glasses", "👓"),
+            w("外套", "wàitào", "coat", "🧥"),
+            w("衬衫", "chènshān", "shirt", "👚"),
+            w("手套", "shǒutào", "gloves", "🧤"),
+            w("围巾", "wéijīn", "scarf", "🧣"),
         ],
     },
     {
@@ -448,6 +468,9 @@ export const topics: Topic[] = [
             w("唱歌", "chànggē", "to sing", "🎤", 2),
             w("乒乓球", "pīngpāngqiú", "table tennis", "🏓"),
             w("羽毛球", "yǔmáoqiú", "badminton", "🏸"),
+            w("网球", "wǎngqiú", "tennis", "🎾"),
+            w("排球", "páiqiú", "volleyball", "🏐"),
+            w("滑冰", "huábīng", "ice skating", "⛸️"),
         ],
     },
     {
@@ -503,6 +526,10 @@ export const topics: Topic[] = [
             w("吗", "ma", "(yes/no question)", "❔", 1),
             w("呢", "ne", "(and you? / what about…)", "👉", 1),
             w("吧", "ba", "(suggestion: let's…)", "🙌", 2),
+            w("什么时候", "shénme shíhou", "when", "⏰"),
+            w("怎么办", "zěnme bàn", "what should I do?", "😟"),
+            w("多大", "duō dà", "how old / how big", "🎂"),
+            w("多远", "duō yuǎn", "how far", "📏"),
         ],
     },
     {
@@ -542,6 +569,9 @@ export const topics: Topic[] = [
             w("得", "de", "(how well: 跑得快)", "🎯", 2),
             w("因为…所以…", "yīnwèi… suǒyǐ…", "because… so…", "➡️", 2),
             w("虽然…但是…", "suīrán… dànshì…", "although… but…", "🔀", 2),
+            w("然后", "ránhòu", "then / after that", "⏭️"),
+            w("如果", "rúguǒ", "if", "🤔"),
+            w("或者", "huòzhě", "or", "↔️"),
         ],
     },
 ];
