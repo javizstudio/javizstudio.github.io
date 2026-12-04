@@ -1,4 +1,4 @@
-// Shapes shared by the simulator games (EKS Captain, Docker Captain).
+// Shapes shared by the simulator games (EKS Captain, Docker Captain, AWS Captain).
 
 export type SimLine = { kind: "cmd" | "out" | "err" | "info"; text: string };
 
@@ -17,6 +17,9 @@ export type SimMission = {
 };
 
 export type Rank = { icon: string; title: string };
+
+/** A multiple-choice question for rounds and practice exams. answer is an index, or several for "Choose TWO". */
+export type SimQuestion = { id: string; domain?: number; question: string; options: string[]; answer: number | number[]; why: string };
 
 export type Phase = "play" | "quiz" | "done";
 

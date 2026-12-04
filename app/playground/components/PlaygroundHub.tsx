@@ -37,6 +37,14 @@ const activities = [
         tag: "Cloud",
         edge: "oklch(0.7 0.13 250)",
     },
+    {
+        href: "/playground/aws-captain",
+        icon: "☁",
+        title: "AWS Captain",
+        description: "Get ready for the AWS Cloud Practitioner exam in a simulated AWS account: Regions, IAM, security services and more.",
+        tag: "Cloud",
+        edge: "oklch(0.78 0.15 65)",
+    },
 ];
 
 export default function PlaygroundHub() {
