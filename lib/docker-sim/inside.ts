@@ -7,7 +7,7 @@ type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 const out = (text: string): Line => ({ kind: "out", text });
 const err = (text: string): Line => ({ kind: "err", text });
 
-export type ExecExtra = { wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string } };
+export type ExecExtra = { wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
 
 function words(line: string): string[] {
     const outW: string[] = [];
@@ -217,34 +217,41 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
                 return 2;
             }
             const [, host, portStr, path = "/"] = m;
-            const target =
-                host === "localhost" || host === "127.0.0.1"
-                    ? c
-                    : h.containers.find((o) => o.state === "running" && (Object.values(o.ips).includes(host) || (o.name === host && o.networks.some((n) => n !== "bridge" && c.networks.includes(n)))));
+            const target = host === "localhost" || host === "127.0.0.1" ? c : h.resolve(c, host);
             if (!target) {
                 // On the default bridge network there's no DNS for container names
                 lines.push(err(name === "curl" ? `curl: (6) Could not resolve host: ${host}` : `wget: bad address '${host}'`));
-                extra.http = { status: 0 };
+                extra.http = { status: 0, host };
                 return 6;
             }
             const port = Number(portStr ?? (target.program?.kind === "server" ? 80 : 80));
             const res = h.request(target, port, path);
             if ("error" in res) {
                 lines.push(err(res.error === "reset" ? `curl: (56) Recv failure: Connection reset by peer` : `curl: (7) Failed to connect to ${host} port ${port} after 0 ms: Couldn't connect to server`));
-                extra.http = { status: 0, target: target.name };
+                extra.http = { status: 0, target: target.name, host };
                 return 7;
             }
-            output = res.body;
-            extra.http = { status: res.status, target: target.name };
+            extra.http = { status: res.status, target: target.name, host };
+            if (res.status >= 400 && (rest.includes("-f") || rest.includes("-fsS") || rest.includes("--fail"))) {
+                lines.push(err(`curl: (22) The requested URL returned error: ${res.status}`));
+                return 22;
+            }
+            output = rest.includes("-q") || name === "wget" || !rest.includes("-s") ? res.body : res.body;
             break;
         }
         case "psql":
             return psql(h, c, rest, lines, extra);
         case "redis-cli":
             return redisCli(h, c, rest, lines);
-        case "pg_isready":
-            output = [c.program?.kind === "server" && c.program.app === "postgres" ? "/var/run/postgresql:5432 - accepting connections" : "/var/run/postgresql:5432 - no response"];
+        case "pg_isready": {
+            const ready = c.program?.kind === "server" && c.program.app === "postgres" && h.now - (c.startedAt ?? 0) >= c.program.readyAfter;
+            output = [ready ? "/var/run/postgresql:5432 - accepting connections" : "/var/run/postgresql:5432 - no response"];
+            if (!ready) {
+                lines.push(...output.map(out));
+                return 2;
+            }
             break;
+        }
         case "tar": {
             // tar czf /backup/x.tgz /data   or   tar xzf /backup/x.tgz -C /
             const create = rest[0]?.includes("c");

@@ -19,7 +19,7 @@ export type Mount = { type: "volume" | "bind"; source: string; target: string; r
 
 export type Program =
     | { kind: "exit"; code: number; output: string[]; stderr?: boolean; after: number }
-    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres"; port: number; message?: string; memMi: number; readyAfter: number }
+    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api"; port: number; message?: string; memMi: number; readyAfter: number; growMi?: number; db?: string }
     | { kind: "forever"; memMi?: number };
 
 export type Container = {
@@ -54,6 +54,9 @@ export type Container = {
     restartAt?: number;
     /** Explicitly stopped (restart policies don't bring it back) */
     stoppedByUser?: boolean;
+    /** Health check, from the image (HEALTHCHECK), docker run --health-cmd or compose */
+    healthcheck?: { test: string; interval: number; retries: number; startPeriod?: number };
+    health?: { status: "starting" | "healthy" | "unhealthy"; failingStreak: number; lastCheck?: number; log: string[] };
 };
 
 export type Volume = { name: string; created: number; files: Record<string, string>; labels: Record<string, string> };
@@ -77,6 +80,12 @@ export class DockerHost {
     buildCache: Record<string, Layer> = {};
     /** Things lessons may check */
     memo: Record<string, any> = {};
+    /** Remote registries (Amazon ECR): full image ref → image */
+    registry: Record<string, Image> = {};
+    /** Registries you're logged in to */
+    logins: string[] = [];
+    /** ECR repositories that exist */
+    ecrRepos: string[] = [];
     version = 0;
     rng: () => number;
     private ipCounter: Record<string, number> = {};
@@ -131,6 +140,25 @@ export class DockerHost {
     /** Pull from the pretend registry. Returns the progress lines docker pull prints. */
     pull(ref: string): { image?: Image; lines: string[]; error?: string } {
         const { repo, tag } = splitRef(ref);
+        const host = registryHost(ref);
+        if (host !== "docker.io") {
+            // A private registry such as Amazon ECR
+            const full = `${repo}:${tag}`;
+            const path = repo.slice(host.length + 1);
+            if (!this.logins.includes(host)) return { lines: [], error: `Head "https://${host}/v2/${path}/manifests/${tag}": no basic auth credentials` };
+            const remote = this.registry[full];
+            if (!remote) return { lines: [], error: `manifest for ${full} not found: manifest unknown: Requested image not found` };
+            const have = new Set(this.images.flatMap((i) => i.layers.map((l) => l.id)));
+            let img = this.images.find((i) => i.id === remote.id);
+            if (!img) {
+                img = { ...remote, tags: [] };
+                this.images.push(img);
+            }
+            if (!img.tags.includes(full)) img.tags.push(full);
+            this.memo.registryPull = full;
+            this.touch();
+            return { image: img, lines: [`${tag}: Pulling from ${path}`, ...remote.layers.filter((l) => l.size > 0).map((l) => `${l.id}: ${have.has(l.id) ? "Already exists" : "Pull complete"}`), `Digest: sha256:${this.hex(64)}`, `Status: Downloaded newer image for ${full}`, full] };
+        }
         const found = findBase(ref);
         if (!found) {
             const known = CATALOG.some((b) => b.repo === repo);
@@ -254,6 +282,7 @@ export class DockerHost {
         c.startedAt = this.now;
         c.exitAt = undefined;
         c.oomKilled = false;
+        if (c.healthcheck) c.health = { status: "starting", failingStreak: 0, log: [] };
         const prog = runProgram(this, c);
         c.program = prog;
         if (prog.kind === "exit") {
@@ -309,9 +338,50 @@ export class DockerHost {
                 c.restartCount++;
                 c.restartAt = undefined;
                 this.start(c);
+            } else if (c.state === "running") {
+                // A leaking app grows until it hits its memory limit
+                const p = c.program;
+                if (p?.kind === "server" && p.growMi) {
+                    p.memMi += p.growMi;
+                    if (c.memoryMi !== undefined && p.memMi > c.memoryMi && c.exitAt === undefined) {
+                        c.exitAt = this.now;
+                        c.exitCode = 137;
+                        c.oomKilled = true;
+                    }
+                }
+                this.runHealthcheck(c);
             }
         }
         this.touch();
+    }
+
+    /** Run the container's health check when it's due */
+    runHealthcheck(c: Container) {
+        const hc = c.healthcheck;
+        if (!hc || c.state !== "running") return;
+        c.health = c.health ?? { status: "starting", failingStreak: 0, log: [] };
+        const due = c.health.lastCheck === undefined ? this.now - (c.startedAt ?? 0) >= Math.min(hc.interval, 4) : this.now - c.health.lastCheck >= Math.min(hc.interval, 6);
+        if (!due) return;
+        c.health.lastCheck = this.now;
+        const r = containerExec(this, c, ["sh", "-c", hc.test.replace(/\|\|\s*exit\s+1\s*$/, "").trim()]);
+        if (r.code === 0) {
+            c.health.status = "healthy";
+            c.health.failingStreak = 0;
+        } else {
+            c.health.failingStreak++;
+            if (c.health.failingStreak >= hc.retries) c.health.status = "unhealthy";
+        }
+        c.health.log = [...c.health.log.slice(-4), `${r.code === 0 ? "ok" : "failed"}: ${r.lines.map((l) => l.text).join(" ").slice(0, 120)}`];
+        this.touch();
+    }
+
+    /** Find a container by name the way Docker's DNS does: only on user-defined networks shared with `from` */
+    resolve(from: Container, host: string): Container | undefined {
+        return this.containers.find(
+            (o) =>
+                o.state === "running" &&
+                (Object.values(o.ips).includes(host) || ((o.name === host || o.labels["com.docker.compose.service"] === host) && o.networks.some((n) => n !== "bridge" && n !== "host" && from.networks.includes(n))))
+        );
     }
 
     settle(n = 10) {
@@ -330,6 +400,13 @@ export class DockerHost {
             this.log(c, `172.17.0.1 - - [${stamp(this.now)}] "GET ${path} HTTP/1.1" ${html === undefined ? 404 : 200} ${html?.length ?? 153} "-" "curl/8.7.1" "-"`);
             if (html === undefined) return { status: 404, body: ["<html>", "<head><title>404 Not Found</title></head>", "<body>", "<center><h1>404 Not Found</h1></center>", "<hr><center>nginx/1.27.2</center>", "</body>", "</html>"] };
             return { status: 200, body: html.replace(/\n$/, "").split("\n") };
+        }
+        if (p.app === "api") {
+            const db = this.containers.find((x) => x.id === p.db && x.state === "running");
+            if (!db) return { status: 500, body: ['{"error":"lost connection to the database"}'] };
+            const notes = notesIn(this, db);
+            this.log(c, `GET ${path} 200`);
+            return { status: 200, body: [`{"status":"connected","database":"${p.message}","notes":${notes}}`] };
         }
         if (p.app === "node" || p.app === "python") {
             this.log(c, `GET ${path} 200`);
@@ -430,7 +507,7 @@ export function runProgram(h: DockerHost, c: Container): Program {
                 h.log(c, "PostgreSQL init process complete; ready for start up.");
             } else h.log(c, "PostgreSQL Database directory appears to contain a database; Skipping initialization");
             h.log(c, "LOG:  database system is ready to accept connections");
-            return { kind: "server", app: "postgres", port: 5432, memMi: 40, readyAfter: TICK_SECONDS };
+            return { kind: "server", app: "postgres", port: 5432, memMi: 40, readyAfter: 2 * TICK_SECONDS };
         }
         case "node": {
             if (!args.length) return { kind: "exit", code: 0, output: [], after: TICK_SECONDS };
@@ -463,6 +540,31 @@ export function runProgram(h: DockerHost, c: Container): Program {
             h.log(c, ` * Running on http://0.0.0.0:${port}`);
             return { kind: "server", app: "python", port, message: /return\s+["'](.+?)["']/.exec(code)?.[1] ?? "OK", memMi: 45, readyAfter: 0 };
         }
+        case "notes-api": {
+            const host = env.DB_HOST ?? "db";
+            const db = h.resolve(c, host);
+            const fail = (msg: string): Program => ({ kind: "exit", code: 1, stderr: true, after: TICK_SECONDS, output: ["notes-api 1.0 starting", `Connecting to postgres at ${host}:5432 ...`, msg, "    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1607:16)", "Node.js v20.18.0"] });
+            if (!db) return fail(`Error: getaddrinfo ENOTFOUND ${host}`);
+            const dbProg = db.program;
+            if (dbProg?.kind !== "server" || dbProg.app !== "postgres" || h.now - (db.startedAt ?? 0) < dbProg.readyAfter) return fail(`Error: connect ECONNREFUSED ${db.ips[db.networks.find((n) => c.networks.includes(n)) ?? "bridge"] ?? host}:5432`);
+            if ((env.DB_PASSWORD ?? "") !== (h.envOf(db).POSTGRES_PASSWORD ?? "")) return fail(`error: password authentication failed for user "postgres"`);
+            const store = h.storeFor(db, `${h.envOf(db).PGDATA ?? "/var/lib/postgresql/data"}/base/tables.json`);
+            const tables = JSON.parse(store.files[store.key] ?? "{}");
+            if (!tables.notes) {
+                tables.notes = { cols: ["text"], rows: [] };
+                store.files[store.key] = JSON.stringify(tables);
+            }
+            h.log(c, "notes-api 1.0 starting");
+            h.log(c, `Connected to postgres at ${host}:5432`);
+            h.log(c, "Listening on :3000");
+            return { kind: "server", app: "api", port: 3000, memMi: 48, readyAfter: 0, db: db.id, message: host };
+        }
+        case "report":
+            h.log(c, "building monthly report: loading 1.2 million rows into memory...");
+            return { kind: "server", app: "node", port: 3000, memMi: 300, readyAfter: 0, message: "report ready" };
+        case "leaky":
+            h.log(c, "cache warming up (this version never frees its cache…)");
+            return { kind: "server", app: "node", port: 3000, memMi: 60, growMi: 25, readyAfter: 0, message: "OK" };
         case "sleep":
             return args[0] === "infinity" || Number(args[0]) >= 3600 ? { kind: "forever" } : { kind: "exit", code: 0, output: [], after: Math.max(TICK_SECONDS, Number(args[0]) || 0) };
         case "tail":
@@ -545,3 +647,21 @@ function nodeApp(h: DockerHost, c: Container, fileArg: string): Program {
 }
 
 export const MiB = SIZES.MB;
+
+/** How many rows the notes table holds in a Postgres container */
+export function notesIn(h: DockerHost, db: Container): number {
+    const store = h.storeFor(db, `${h.envOf(db).PGDATA ?? "/var/lib/postgresql/data"}/base/tables.json`);
+    try {
+        return JSON.parse(store.files[store.key] ?? "{}").notes?.rows?.length ?? 0;
+    } catch {
+        return 0;
+    }
+}
+
+/** "111122223333.dkr.ecr.us-east-1.amazonaws.com/myapp:1.4" → the registry host; plain names → docker.io */
+export function registryHost(ref: string): string {
+    const first = ref.split("/")[0];
+    return ref.includes("/") && (first.includes(".") || first.includes(":")) && first !== "docker.io" ? first : "docker.io";
+}
+
+export const ECR_HOST = "111122223333.dkr.ecr.us-east-1.amazonaws.com";

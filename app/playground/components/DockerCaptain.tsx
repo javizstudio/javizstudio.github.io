@@ -16,7 +16,7 @@ const WELCOME: SimLine[] = [
     { kind: "info", text: "Docker Desktop is running on your laptop (simulated in your browser: nothing real is downloaded or started)." },
     { kind: "info", text: "Type a command and press Enter. Type help for the list." },
 ];
-const isCommand = (h: string) => /^(docker|curl|ls|cat) /.test(h);
+const isCommand = (h: string) => /^(docker|curl|ls|cat|aws) /.test(h);
 const newGame = (): Game => {
     const host = new DockerHost();
     return { host, shell: new DockerShell(host) };
@@ -414,6 +414,12 @@ function LaptopView({ host: h, onContainerClick }: { host: DockerHost; onContain
                                     {c.user !== "root" && <span className="rounded bg-[#bbf7d0] px-1.5">👤 {c.user}</span>}
                                     {c.restart !== "no" && <span className="rounded bg-[#e9d5ff] px-1.5">🔁 {c.restart}</span>}
                                     {c.oomKilled && <span className="rounded bg-[#fecaca] px-1.5">💥 OOMKilled</span>}
+                                    {c.health && c.state === "running" && (
+                                        <span className={`rounded px-1.5 ${c.health.status === "healthy" ? "bg-[#bbf7d0]" : c.health.status === "unhealthy" ? "bg-[#fecaca]" : "bg-[#fef9c3]"}`}>
+                                            {c.health.status === "healthy" ? "❤️ healthy" : c.health.status === "unhealthy" ? "🤒 unhealthy" : "⏳ starting"}
+                                        </span>
+                                    )}
+                                    {c.labels["com.docker.compose.project"] && <span className="rounded bg-[#e0e7ff] px-1.5">🎼 {c.labels["com.docker.compose.service"]}</span>}
                                 </div>
                                 {lastLog && <p className={`mt-1 truncate font-mono text-[10px] ${lastLog.err ? "text-[#b91c1c]" : "opacity-70"}`}>📜 {lastLog.text || " "}</p>}
                             </button>
@@ -471,6 +477,19 @@ function LaptopView({ host: h, onContainerClick }: { host: DockerHost; onContain
                                     🕸 <strong>{n.name}</strong> · {h.containers.filter((c) => c.networks.includes(n.name)).length} containers
                                 </span>
                             ))}
+                    </div>
+                </div>
+            )}
+
+            {Object.keys(h.registry).length > 0 && (
+                <div className="mt-3 text-xs">
+                    <p className="text-sm font-bold opacity-90">☁️ Amazon ECR (111122223333, us-east-1)</p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {Object.keys(h.registry).map((ref) => (
+                            <span key={ref} className="rounded-xl bg-white/15 px-2.5 py-1 font-mono">
+                                {ref.split("/").slice(1).join("/")}
+                            </span>
+                        ))}
                     </div>
                 </div>
             )}

@@ -4,7 +4,9 @@
 import { build } from "./build";
 import { DockerHost, TICK_SECONDS, type Container, type Image, type Mount } from "./engine";
 import { containerExec } from "./inside";
-import { fmtSize } from "./images";
+import { fmtSize, splitRef as splitRefPublic } from "./images";
+import { compose } from "./compose";
+import { ECR_HOST, registryHost } from "./engine";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 export type Out = { lines: Line[]; ok: boolean; verb: string; extra: Record<string, any> };
@@ -31,7 +33,7 @@ export function ago(sec: number): string {
 }
 
 export function statusOf(h: DockerHost, c: Container): string {
-    if (c.state === "running") return `Up ${ago(h.now - (c.startedAt ?? h.now))}`;
+    if (c.state === "running") return `Up ${ago(h.now - (c.startedAt ?? h.now))}${c.health ? ` (${c.health.status === "starting" ? "health: starting" : c.health.status})` : ""}`;
     if (c.state === "restarting") return `Restarting (${c.exitCode}) ${ago(h.now - (c.finishedAt ?? h.now))} ago`;
     if (c.state === "exited") return `Exited (${c.exitCode}) ${ago(h.now - (c.finishedAt ?? h.now))} ago`;
     if (c.state === "paused") return `Up ${ago(h.now - (c.startedAt ?? h.now))} (Paused)`;
@@ -84,7 +86,7 @@ function parse(tokens: string[], valueFlags: string[], stopAtPositional = false,
 const last = (a: Args, k: string) => a.flags[k]?.[a.flags[k].length - 1];
 const has = (a: Args, k: string) => k in a.flags;
 
-const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "platform"];
+const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform"];
 const RUN_ALIASES: Record<string, string> = { p: "publish", e: "env", v: "volume", m: "memory", u: "user", w: "workdir", d: "detach", i: "interactive", t: "tty", l: "label", net: "network", h: "hostname" };
 
 function parseMemory(v: string): number | undefined {
@@ -96,7 +98,7 @@ function parseMemory(v: string): number | undefined {
 }
 
 // ---------- the docker command ----------
-export function docker(h: DockerHost, tokens: string[]): Out {
+export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
     let [sub = "", ...rest] = tokens;
     // "docker container ls", "docker image rm" … map to the classic short forms
     const group = sub;
@@ -348,6 +350,11 @@ export function docker(h: DockerHost, tokens: string[]): Out {
                 labels: {},
             };
             if (tty && shellOnly) c.labels["sim.shell"] = cmd.join(" ");
+            // Health check: --health-cmd, or the image's HEALTHCHECK
+            const hcmd = last(a, "health-cmd");
+            const secs = (v?: string) => Number(/^(\d+)/.exec(v ?? "")?.[1] ?? 30);
+            if (hcmd) c.healthcheck = { test: hcmd, interval: secs(last(a, "health-interval")), retries: Number(last(a, "health-retries") ?? 3) };
+            else if (img.config.Healthcheck && !has(a, "no-healthcheck")) c.healthcheck = { test: img.config.Healthcheck.Test.slice(1).join(" "), interval: img.config.Healthcheck.Interval ?? 30, retries: img.config.Healthcheck.Retries ?? 3 };
             h.containers.push(c);
             h.touch();
             res.extra = { container: c.name, id: c.id, image: ref, detached: has(a, "detach") };
@@ -379,6 +386,7 @@ export function docker(h: DockerHost, tokens: string[]): Out {
             const f = last(a, "filter");
             if (f?.startsWith("status=")) list = list.filter((c) => c.state === f.slice(7));
             if (f?.startsWith("name=")) list = list.filter((c) => c.name.includes(f.slice(5)));
+            if (f?.startsWith("health=")) list = list.filter((c) => c.health?.status === f.slice(7));
             list = [...list].sort((x, y) => y.created - x.created);
             if (has(a, "quiet")) return { ...res, lines: list.map((c) => out(short(c.id))), extra: { all: has(a, "all") } };
             const rows = list.map((c) => {
@@ -682,10 +690,73 @@ export function docker(h: DockerHost, tokens: string[]): Out {
             return { ...res, lines: JSON.stringify([{ Name: n.name, Id: n.id, Driver: n.driver, IPAM: { Config: [{ Subnet: n.subnet }] }, Containers: members }], null, 4).split("\n").map(out) };
         }
 
-        case "login":
-        case "push":
-        case "compose":
-            return fail(`docker ${sub} comes in a later world of Docker Captain.`);
+        case "compose": {
+            const r = compose(h, rest);
+            for (let i = 0; i < 2; i++) h.tick();
+            return r;
+        }
+
+        case "login": {
+            const a = parse(rest, ["username", "password"], false, { u: "username", p: "password" });
+            const server = a.pos[0] ?? "docker.io";
+            const pass = has(a, "password-stdin") ? stdin?.trim() : last(a, "password");
+            if (!pass) return fail("Error: Cannot perform an interactive login from a non TTY device");
+            if (server === ECR_HOST || server.endsWith(".amazonaws.com")) {
+                if (last(a, "username") !== "AWS") return fail(`Error response from daemon: Get "https://${server}/v2/": denied: Your authorization token is invalid. (the username for ECR is always AWS)`);
+                if (!pass.startsWith("eyJ")) return fail(`Error response from daemon: Get "https://${server}/v2/": denied: Your authorization token has expired. Reauthenticate and try again.`);
+            }
+            if (!h.logins.includes(server)) h.logins.push(server);
+            h.touch();
+            return { ...res, lines: [out("Login Succeeded")], extra: { login: server } };
+        }
+        case "logout": {
+            const server = rest[0] ?? "docker.io";
+            h.logins = h.logins.filter((x) => x !== server);
+            return { ...res, lines: [out(`Removing login credentials for ${server}`)] };
+        }
+
+        case "push": {
+            const ref = rest.find((x) => !x.startsWith("-"));
+            if (!ref) return fail('"docker push" requires exactly 1 argument.');
+            const img = h.imageByRef(ref);
+            const { repo, tag } = splitRefPublic(ref);
+            if (!img) return fail(`An image does not exist locally with the tag: ${repo}`);
+            const host = registryHost(ref);
+            const lines2 = [out(`The push refers to repository [${host === "docker.io" ? "docker.io/library/" + repo : repo}]`)];
+            if (host === "docker.io") return { ...res, ok: false, lines: [...lines2, err("denied: requested access to the resource is denied")], extra: { push: { ok: false } } };
+            if (!h.logins.includes(host)) return { ...res, ok: false, lines: [...lines2, err("no basic auth credentials")], extra: { push: { ok: false, auth: true } } };
+            const name = repo.slice(host.length + 1);
+            if (!h.ecrRepos.includes(name)) return { ...res, ok: false, lines: [...lines2, err(`name unknown: The repository with name '${name}' does not exist in the registry with id '111122223333'`)], extra: { push: { ok: false, repo: true } } };
+            const remoteLayers = new Set(Object.values(h.registry).flatMap((i) => i.layers.map((l) => l.id)));
+            for (const l of [...img.layers].reverse().filter((x) => x.size > 0)) lines2.push(out(`${l.id}: ${remoteLayers.has(l.id) ? "Layer already exists" : "Pushed"}`));
+            lines2.push(out(`${tag}: digest: sha256:${img.id.slice(0, 64).padEnd(64, "0")} size: ${1000 + img.layers.length * 211}`));
+            h.registry[`${repo}:${tag}`] = { ...img, tags: [`${repo}:${tag}`] };
+            h.touch();
+            return { ...res, lines: lines2, extra: { push: { ok: true, ref: `${repo}:${tag}`, reused: img.layers.filter((l) => remoteLayers.has(l.id)).length } } };
+        }
+
+        case "scout": {
+            const [what = "", ref] = rest.filter((x) => !x.startsWith("-"));
+            if (!["quickview", "cves", "recommendations"].includes(what) || !ref) return fail("Usage: docker scout quickview IMAGE   or   docker scout cves IMAGE");
+            const img = h.imageByRef(ref);
+            if (!img) return fail(`ERROR could not find image ${ref}: image not found locally`);
+            const v = vulnsOf(img);
+            const fmt = (x: { C: number; H: number; M: number; L: number }) => `${String(x.C).padStart(3)}C ${String(x.H).padStart(4)}H ${String(x.M).padStart(4)}M ${String(x.L).padStart(4)}L`;
+            const base = v.base;
+            const header = [out("    ✓ Image stored for indexing"), out(`    ✓ Indexed ${120 + img.layers.length * 37} packages`), out("")];
+            if (what === "quickview") {
+                return {
+                    ...res,
+                    lines: [...header, out(`  Target     │  ${ref.padEnd(24)} │ ${fmt(v.total)}`), out(`  Base image │  ${base.name.padEnd(24)} │ ${fmt(base)}`), ...(base.better ? [out(`  Updated base image │  ${base.better.padEnd(16)} │ ${fmt({ C: 0, H: 0, M: 1, L: 2 })}`)] : []), out(""), info("C, H, M, L = critical, high, medium and low vulnerabilities. Most come from the base image.")],
+                    extra: { scout: { ref, ...v.total } },
+                };
+            }
+            return {
+                ...res,
+                lines: [...header, out(`    ✗ Detected ${v.packages.length} vulnerable packages with a total of ${v.total.C + v.total.H + v.total.M + v.total.L} vulnerabilities`), out(""), ...v.packages.flatMap((p) => [out(`   ${p.sev.padEnd(9)} ${p.cve}  ${p.pkg}`), out(`              Fixed version: ${p.fix}`)])],
+                extra: { scout: { ref, ...v.total } },
+            };
+        }
 
         default:
             return fail(`docker: '${group === sub ? sub : group + " " + rest[0]}' is not a docker command.\nSee 'docker --help'`);
@@ -698,7 +769,7 @@ function inspectContainer(h: DockerHost, c: Container) {
         Created: new Date(Date.UTC(2025, 0, 6) + c.created * 1000).toISOString(),
         Path: c.cmd[0],
         Args: c.cmd.slice(1),
-        State: { Status: c.state, Running: c.state === "running", Restarting: c.state === "restarting", OOMKilled: c.oomKilled, ExitCode: c.exitCode },
+        State: { Status: c.state, Running: c.state === "running", Restarting: c.state === "restarting", OOMKilled: c.oomKilled, ExitCode: c.exitCode, ...(c.health ? { Health: { Status: c.health.status, FailingStreak: c.health.failingStreak, Log: c.health.log.map((l) => ({ Output: l })) } } : {}) },
         Image: `sha256:${c.imageId}`,
         Name: `/${c.name}`,
         RestartCount: c.restartCount,
@@ -730,3 +801,28 @@ function goTemplate(fmt: string, data: any): string {
 }
 
 export { TICK_SECONDS };
+
+/** A rough vulnerability count, driven by the base image (like real scanners: most findings come from the OS). */
+function vulnsOf(img: Image) {
+    const ids = new Set(img.layers.map((l) => l.id));
+    const fullNode = ids.has("d6a1d0d4b5c2");
+    const debian = ids.has("a2318d6c47ec");
+    const alpine = ids.has("43c4264eed91");
+    const base = fullNode
+        ? { name: "node:20", C: 2, H: 14, M: 38, L: 121, better: "node:20-alpine" }
+        : debian
+          ? { name: "debian:12-slim", C: 0, H: 4, M: 17, L: 62, better: "alpine-based tag" }
+          : alpine
+            ? { name: "alpine:3.20", C: 0, H: 0, M: 2, L: 4, better: undefined as string | undefined }
+            : { name: "scratch", C: 0, H: 0, M: 0, L: 0, better: undefined };
+    const files = Object.assign({}, ...img.layers.map((l) => l.files ?? {}));
+    const express = Object.keys(files).some((k) => k.endsWith("node_modules/express/package.json"));
+    const total = { C: base.C, H: base.H + (express ? 1 : 0), M: base.M + (express ? 1 : 0), L: base.L };
+    const packages = [
+        ...(fullNode ? [{ sev: "CRITICAL", cve: "CVE-2024-45491", pkg: "pkg:deb/debian/expat@2.5.0-1", fix: "2.5.0-1+deb12u1" }, { sev: "HIGH", cve: "CVE-2024-6119", pkg: "pkg:deb/debian/openssl@3.0.13-1~deb12u1", fix: "3.0.14-1~deb12u2" }] : []),
+        ...(debian && !fullNode ? [{ sev: "HIGH", cve: "CVE-2024-6119", pkg: "pkg:deb/debian/openssl@3.0.13-1~deb12u1", fix: "3.0.14-1~deb12u2" }] : []),
+        ...(express ? [{ sev: "HIGH", cve: "CVE-2024-45590", pkg: "pkg:npm/body-parser@1.20.2", fix: "1.20.3" }] : []),
+        ...(alpine ? [{ sev: "MEDIUM", cve: "CVE-2024-9143", pkg: "pkg:apk/alpine/openssl@3.3.2-r0", fix: "3.3.2-r1" }] : []),
+    ];
+    return { base, total, packages };
+}

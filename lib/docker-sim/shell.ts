@@ -2,7 +2,7 @@
 
 import { tokenize } from "@/lib/k8s-sim";
 import { docker, type Line, type Out } from "./cli";
-import type { DockerHost } from "./engine";
+import { ECR_HOST, type DockerHost } from "./engine";
 
 export type ExecResult = Out & { raw: string; tool: string; args: string[]; clear?: boolean; file?: string };
 
@@ -19,6 +19,11 @@ export const HELP: Line[] = [
     out("  Build:     docker build -t myapp:1.0 .   (the Dockerfile and your code are in the Files tab)"),
     out("  Data:      docker volume create|ls|rm   docker run -v notes-data:/data …   docker run -v ./site:/usr/share/nginx/html …"),
     out("  Disk:      docker system df   docker system prune -f"),
+    out("  Network:   docker network create shopnet   docker run --network shopnet …   docker network inspect shopnet"),
+    out("  Compose:   docker compose up -d [--build]   docker compose ps|logs|exec|down [-v]   (compose.yaml in the Files tab)"),
+    out("  Debug:     docker inspect -f '{{.State.ExitCode}}' NAME   docker stats --no-stream   docker run --restart on-failure -m 256m …"),
+    out("  Ship:      aws ecr create-repository --repository-name myapp   docker tag   docker push   docker scout quickview IMAGE"),
+    out("             aws ecr get-login-password | docker login --username AWS --password-stdin 111122223333.dkr.ecr.us-east-1.amazonaws.com"),
     out("  Laptop:    curl localhost:8080   ls   cat <file>   clear   help"),
 ];
 
@@ -62,6 +67,13 @@ export class DockerShell {
         let res: ExecResult;
         try {
             res = this.run(main, raw);
+            // "… | docker login --password-stdin": the left side's output becomes docker's input
+            if (pipes[0]?.[0] === "docker" && res.ok) {
+                const stdin = res.lines.filter((l) => l.kind === "out").map((l) => l.text).join("\n");
+                const o = docker(this.h, pipes[0].slice(1), stdin);
+                this.h.tick();
+                return { ...o, raw, tool: "docker", args: pipes[0].slice(1) };
+            }
         } catch (e) {
             res = { ...base(main[0] ?? "", ""), ok: false, lines: [err(`internal error: ${(e as Error).message}`)] };
         }
@@ -125,10 +137,49 @@ export class DockerShell {
                 return { ...mk({ lines: [] }, "clear"), clear: true };
             case "help":
                 return mk({ lines: HELP }, "help");
+            case "aws":
+                return mk(awsCli(h, rest), `aws ${rest.slice(0, 2).join(" ")}`);
             case "kubectl":
                 return mk({ ok: false, lines: [err("kubectl isn't installed on this laptop. Kubernetes lives in EKS Captain 😉")] }, tool);
             default:
                 return mk({ ok: false, lines: [err(`zsh: command not found: ${tool}`), info("Try docker, curl, ls, cat or help.")] }, tool);
         }
+    }
+}
+
+/** Just enough of the AWS CLI for Amazon ECR */
+function awsCli(h: DockerHost, args: string[]): { ok: boolean; lines: Line[]; extra: Record<string, unknown> } {
+    const [svc, op] = args;
+    const flag = (k: string) => {
+        const i = args.indexOf(`--${k}`);
+        if (i >= 0) return args[i + 1];
+        return args.find((x) => x.startsWith(`--${k}=`))?.split("=")[1];
+    };
+    const json = (v: unknown) => JSON.stringify(v, null, 4).split("\n").map(out);
+    const fail = (t: string) => ({ ok: false, lines: ["", t].map(err), extra: {} });
+    if (svc === "sts" && op === "get-caller-identity") return { ok: true, lines: json({ UserId: "AROAEXAMPLE:captain", Account: "111122223333", Arn: "arn:aws:sts::111122223333:assumed-role/captain-admin/captain" }), extra: {} };
+    if (svc !== "ecr") return fail("aws: this laptop's practice AWS CLI supports: aws ecr create-repository | describe-repositories | describe-images | get-login-password, aws sts get-caller-identity");
+    const repoUri = (n: string) => `${ECR_HOST}/${n}`;
+    switch (op) {
+        case "get-login-password":
+            return { ok: true, lines: [out("eyJwYXlsb2FkIjoiY2FwdGFpbi1kZW1vLXRva2VuIiwidmVyc2lvbiI6IjIiLCJ0eXBlIjoiREFUQV9LRVkifQ==")], extra: { ecrToken: true } };
+        case "create-repository": {
+            const name = flag("repository-name");
+            if (!name) return fail("aws: error: the following arguments are required: --repository-name");
+            if (h.ecrRepos.includes(name)) return fail(`An error occurred (RepositoryAlreadyExistsException) when calling the CreateRepository operation: The repository with name '${name}' already exists in the registry with id '111122223333'`);
+            h.ecrRepos.push(name);
+            h.touch();
+            return { ok: true, lines: json({ repository: { repositoryArn: `arn:aws:ecr:us-east-1:111122223333:repository/${name}`, registryId: "111122223333", repositoryName: name, repositoryUri: repoUri(name), imageTagMutability: "MUTABLE", imageScanningConfiguration: { scanOnPush: false } } }), extra: { repo: name } };
+        }
+        case "describe-repositories":
+            return { ok: true, lines: json({ repositories: h.ecrRepos.map((n) => ({ repositoryName: n, repositoryUri: repoUri(n) })) }), extra: {} };
+        case "describe-images": {
+            const name = flag("repository-name");
+            if (!name || !h.ecrRepos.includes(name)) return fail(`An error occurred (RepositoryNotFoundException) when calling the DescribeImages operation: The repository with name '${name ?? ""}' does not exist in the registry with id '111122223333'`);
+            const imgs = Object.entries(h.registry).filter(([k]) => k.startsWith(repoUri(name) + ":"));
+            return { ok: true, lines: json({ imageDetails: imgs.map(([k, v]) => ({ repositoryName: name, imageTags: [k.split(":").pop()], imageSizeInBytes: Math.round(h.imageSize(v) * 0.45), imageDigest: `sha256:${v.id}` })) }), extra: {} };
+        }
+        default:
+            return fail(`aws ecr ${op ?? ""}: not available in this practice CLI`);
     }
 }

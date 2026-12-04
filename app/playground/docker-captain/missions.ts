@@ -8,6 +8,10 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "📦", title: "Images", summary: "Pulling tags, image IDs and layers, alpine vs full images, why stopped containers keep images, disk usage and prune." },
     { icon: "🛠", title: "Dockerfile", summary: "Build an image for a Node.js app, the layer cache and instruction order, .dockerignore, a non-root USER, multi-stage builds." },
     { icon: "💾", title: "Data", summary: "Environment variables, data lost with the container, named volumes, bind mounts to your laptop, backing up a volume." },
+    { icon: "🕸", title: "Networking", summary: "No DNS on the default bridge, your own network with names, an app that finds its database by name, keeping databases private." },
+    { icon: "🎼", title: "Compose", summary: "compose.yaml, up/ps/logs/down, startup races, health checks and depends_on, data that survives down, building with compose." },
+    { icon: "🩺", title: "Debug & ops", summary: "Exit codes, restart policies and crash loops, OOMKilled and memory limits, health checks, finding a memory leak with docker stats." },
+    { icon: "🚢", title: "Ship it", summary: "Tagging for Amazon ECR, logging in, pushing layers, scanning for vulnerabilities, and running the image from the registry." },
 ];
 
 export const RANKS = [
@@ -16,6 +20,8 @@ export const RANKS = [
     { from: 10, icon: "📦", title: "Packer" },
     { from: 15, icon: "🛠", title: "Builder" },
     { from: 20, icon: "⚓", title: "Docker Captain" },
+    { from: 30, icon: "🎼", title: "Conductor" },
+    { from: 38, icon: "🚢", title: "Harbor Master" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -59,6 +65,22 @@ const volumeHasNotes = (h: DockerHost) => {
     }
 };
 const dfReordered = (h: DockerHost) => /COPY\s+package\*?\.json[^\n]*\n(?:[^\n]*\n)*?\s*RUN\s+npm\s+(install|ci)[^\n]*\n(?:[^\n]*\n)*?\s*COPY\s+\.\s+\./i.test(h.files.Dockerfile ?? "");
+
+
+// ---------- helpers for worlds 5-8 ----------
+const ECR = "111122223333.dkr.ecr.us-east-1.amazonaws.com";
+const ECR_IMAGE = `${ECR}/myapp:1.4`;
+const LOGIN = `aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${ECR}`;
+const API_RUN = "docker run -d --name api --network shopnet -p 3002:3000 -e DB_HOST=db -e DB_PASSWORD=secret captain/notes-api:1.0";
+const notesFrom = (r?: ExecResult) => {
+    try {
+        return JSON.parse(http(r)?.body ?? "{}").notes as number | undefined;
+    } catch {
+        return undefined;
+    }
+};
+const inspectOut = (r?: ExecResult) => (r?.verb === "inspect" ? r.lines.map((l) => l.text).join(" ").trim() : undefined);
+const onNet = (h: DockerHost, name: string, net: string) => !!ct(h, name)?.networks.includes(net) && isRunning(h, name);
 
 // ---------- files ----------
 const SERVER_JS = `// A tiny web app. It needs the "express" package from npm.
@@ -146,6 +168,74 @@ const HOMEPAGE = `<h1>My homepage</h1>
 `;
 
 const NODE_MODULES = 182 * 1024 * 1024;
+
+const COMPOSE_WEB = `# One service: nginx, published on laptop port 8088.
+services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "8088:80"
+`;
+
+const COMPOSE_STACK = `# An API and its database. compose puts both on one network,
+# where each service can be reached by its name (db, api).
+services:
+  api:
+    image: captain/notes-api:1.0
+    ports:
+      - "3005:3000"
+    environment:
+      DB_HOST: db
+      DB_PASSWORD: secret
+    depends_on:
+      - db
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+`;
+
+const COMPOSE_HEALTHY = `services:
+  api:
+    image: captain/notes-api:1.0
+    ports:
+      - "3005:3000"
+    environment:
+      DB_HOST: db
+      DB_PASSWORD: secret
+    depends_on:
+      db:
+        condition: service_healthy   # wait until the health check passes
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: secret
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 5
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+`;
+
+const COMPOSE_BUILD = (stack: string) =>
+    stack.replace(
+        "\nvolumes:",
+        `  app:
+    build: .          # build the Dockerfile in this folder
+    ports:
+      - "3006:3000"
+
+volumes:`
+    );
 
 export const missions: Mission[] = [
     // ================= World 1: First containers =================
@@ -561,9 +651,378 @@ export const missions: Mission[] = [
         goal: "Create backup/pgdata.tgz from the pgdata volume.",
         hint: "docker run --rm -v pgdata:/data -v ./backup:/backup alpine tar czf /backup/pgdata.tgz /data",
         check: (h) => h.files["backup/pgdata.tgz"] !== undefined,
-        learned: "backup/pgdata.tgz is on your laptop now (see the Files tab). The same trick works the other way round to restore it: tar xzf into a new volume. You finished Docker Captain's first four worlds! 🎉",
+        learned: "backup/pgdata.tgz is on your laptop now (see the Files tab). The same trick works the other way round to restore it: tar xzf into a new volume. Next: connecting containers.",
         quiz: { question: "What did --rm do?", options: ["Removed the container after it finished", "Removed the volume", "Removed the image"], answer: 0 },
         solve: ["docker run --rm -v pgdata:/data -v ./backup:/backup alpine tar czf /backup/pgdata.tgz /data"],
+    },
+    // ================= World 5: Networking =================
+    {
+        id: "cleanslate",
+        world: 4,
+        icon: "🧼",
+        title: "A clean slate",
+        story: "New world, new apps. Remove every container you have, running or not. docker ps -a shows their names. docker rm -f removes several at once.",
+        goal: "Remove all containers.",
+        hint: (h) => (h.containers.length ? `docker rm -f ${h.containers.map((c) => c.name).join(" ")}` : "docker ps -a"),
+        check: (h) => h.containers.length === 0,
+        learned: "Containers are cheap to throw away and recreate. Your images and volumes are still there: docker images, docker volume ls.",
+        quiz: { question: "You removed every container. Your pgdata volume is…", options: ["Still there", "Deleted too", "Moved into an image"], answer: 0 },
+        solve: [(h) => (h.containers.length ? `docker rm -f ${h.containers.map((c) => c.name).join(" ")}` : "docker ps -a")],
+    },
+    {
+        id: "nodns",
+        world: 4,
+        icon: "📞",
+        title: "Who's there?",
+        story:
+            "Start nginx as web and an alpine box called client, without -p. Can client reach web by name? Try it, then find web's IP address with docker inspect and try the IP.",
+        goal: "From client, fail to reach http://web, then reach web by its IP.",
+        hint: (h) => {
+            if (!isRunning(h, "web")) return "docker run -d --name web nginx";
+            if (!isRunning(h, "client")) return "docker run -d --name client alpine sleep infinity";
+            if (!h.memo.dnsFail) return "docker exec client wget -qO- http://web";
+            return `docker inspect -f '{{.NetworkSettings.IPAddress}}' web    then: docker exec client wget -qO- http://${ct(h, "web")?.ips.bridge ?? "<ip>"}`;
+        },
+        check: (h, r) => {
+            const e = r?.extra?.http as { status: number; host?: string; target?: string } | undefined;
+            if (r?.verb === "exec" && e?.host === "web" && e.status === 0) h.memo.dnsFail = true;
+            return !!h.memo.dnsFail && r?.verb === "exec" && e?.status === 200 && e.target === "web" && /^\d+\.\d+\.\d+\.\d+$/.test(e.host ?? "");
+        },
+        learned: '"bad address": the default bridge network has no DNS for container names. IPs work, but they change every time a container restarts. You want names.',
+        quiz: { question: "On the default bridge network, containers can reach each other…", options: ["Only by IP address", "By name", "Not at all"], answer: 0 },
+        solve: ["docker run -d --name web nginx", "docker run -d --name client alpine sleep infinity", "docker exec client wget -qO- http://web", (h) => `docker exec client wget -qO- http://${ct(h, "web")!.ips.bridge}`],
+    },
+    {
+        id: "usernet",
+        world: 4,
+        icon: "🕸",
+        title: "Your own network",
+        story: "A network you create gets built-in DNS: containers on it find each other by name. Create shopnet and connect both containers to it.",
+        goal: "Create shopnet, connect web and client, and reach http://web by name.",
+        hint: (h) => {
+            if (!h.networks.some((n) => n.name === "shopnet")) return "docker network create shopnet";
+            if (!ct(h, "web")?.networks.includes("shopnet")) return "docker network connect shopnet web";
+            if (!ct(h, "client")?.networks.includes("shopnet")) return "docker network connect shopnet client";
+            return "docker exec client wget -qO- http://web";
+        },
+        check: (_h, r) => {
+            const e = r?.extra?.http as { status: number; host?: string; target?: string } | undefined;
+            return r?.verb === "exec" && e?.status === 200 && e.host === "web" && e.target === "web";
+        },
+        learned: "Same two containers, now on shopnet, and the name works. In real projects you'd start them with --network shopnet from the beginning.",
+        quiz: { question: "Which networks give containers DNS by name?", options: ["Networks you create", "The default bridge", "None"], answer: 0 },
+        solve: ["docker network create shopnet", "docker network connect shopnet web", "docker network connect shopnet client", "docker exec client wget -qO- http://web"],
+    },
+    {
+        id: "appdb",
+        world: 4,
+        icon: "🔗",
+        title: "App, meet database",
+        story:
+            "captain/notes-api reads notes from Postgres. It finds the database through the environment variables DB_HOST and DB_PASSWORD. Run Postgres as db on shopnet, then the API on shopnet with laptop port 3002.",
+        goal: "Run db and api on shopnet, and get a connected reply from curl localhost:3002.",
+        hint: (h) => {
+            if (!onNet(h, "db", "shopnet")) return ct(h, "db") ? "docker rm -f db" : "docker run -d --name db --network shopnet -e POSTGRES_PASSWORD=secret postgres:16";
+            if (ct(h, "api") && !isRunning(h, "api")) return "docker logs api    (then docker rm api and run it again)";
+            if (!ct(h, "api")) return API_RUN;
+            return "curl localhost:3002";
+        },
+        check: (_h, r) => curlOk(r, "api"),
+        learned: "The API reached Postgres by the name db. Note that db has no -p: only containers on shopnet can reach it. Only publish the ports people outside should use.",
+        quiz: { question: "Does the database need -p for the API to reach it on the same network?", options: ["No", "Yes", "Only for Postgres"], answer: 0 },
+        solve: ["docker run -d --name db --network shopnet -e POSTGRES_PASSWORD=secret postgres:16", { waitFor: (h) => h.now - (ct(h, "db")?.startedAt ?? 0) >= 4 }, API_RUN, "curl localhost:3002"],
+    },
+    {
+        id: "netinspect",
+        world: 4,
+        icon: "🔍",
+        title: "Who's on the network?",
+        story: "docker network inspect lists every container on a network with its IP. Look at shopnet.",
+        goal: "Inspect the shopnet network.",
+        hint: "docker network inspect shopnet",
+        check: (_h, r) => r?.verb === "network-inspect" && !!r.ok,
+        learned: "web, client, db and api are all on shopnet with their own IPs. Use one network per app (shop, billing…), so apps can only reach the containers they should.",
+        quiz: { question: "Why give each app its own network?", options: ["Containers only reach what they should", "It's faster", "Docker needs it"], answer: 0 },
+        solve: ["docker network inspect shopnet"],
+    },
+
+    // ================= World 6: Compose =================
+    {
+        id: "compose1",
+        world: 5,
+        icon: "🎼",
+        title: "One file, one command",
+        story: "Typing long docker run commands gets old. compose.yaml (in Files) describes the containers instead. docker compose up -d starts everything in it.",
+        goal: "Start compose.yaml with docker compose up -d, then curl localhost:8088.",
+        hint: (h) => (ct(h, "project-web-1") ? "curl localhost:8088" : "docker compose up -d"),
+        check: (_h, r) => curlOk(r, "project-web-1"),
+        learned: "compose created a network called project_default and a container called project-web-1 (project = this folder's name). The file can live in Git next to your code.",
+        quiz: { question: "What does docker compose up -d read?", options: ["compose.yaml in this folder", "Every Dockerfile", "~/.docker/config.json"], answer: 0 },
+        files: { "compose.yaml": COMPOSE_WEB },
+        solve: ["docker compose up -d", "curl localhost:8088"],
+    },
+    {
+        id: "race",
+        world: 5,
+        icon: "🏁",
+        title: "A startup race",
+        story:
+            "compose.yaml now describes the notes API and its database. Bring it up and check docker compose ps -a. Something exited. Read its logs. depends_on: db only waits until db has started, not until it's ready.",
+        goal: "Start the stack, then read the logs of the service that exited.",
+        setup: (h) => {
+            for (const c of h.containers.filter((x) => x.labels["com.docker.compose.project"])) h.remove(c);
+            h.writeFile("compose.yaml", COMPOSE_STACK);
+        },
+        hint: (h) => (ct(h, "project-api-1") ? "docker compose logs api" : "docker compose up -d"),
+        check: (h, r) => r?.verb === "compose logs" && ct(h, "project-api-1")?.state === "exited" && ct(h, "project-api-1")?.exitCode === 1,
+        learned: '"ECONNREFUSED": the API started while Postgres was still starting up, couldn\'t connect, and exited. Started isn\'t the same as ready.',
+        quiz: { question: "depends_on: [db] waits until db is…", options: ["Started", "Ready to accept connections", "Healthy"], answer: 0 },
+        solve: ["docker compose up -d", "docker compose logs api"],
+    },
+    {
+        id: "healthy",
+        world: 5,
+        icon: "❤️",
+        title: "Wait until healthy",
+        story: "Give db a health check (pg_isready) and make api wait for condition: service_healthy. Then run up -d again: compose recreates what changed.",
+        goal: "Add the health check, bring the stack up, and curl localhost:3005.",
+        hint: (h) => (/service_healthy/.test(h.files["compose.yaml"] ?? "") ? (isRunning(h, "project-api-1") ? "curl localhost:3005" : "docker compose up -d") : "Add a healthcheck to db and condition: service_healthy to api's depends_on (or use the button below), Save. Then: docker compose up -d"),
+        fix: { label: "✏️ Add the health check for me", file: "compose.yaml", apply: (h) => h.writeFile("compose.yaml", COMPOSE_HEALTHY) },
+        check: (_h, r) => curlOk(r, "project-api-1"),
+        learned: "compose waited (Waiting… Healthy) before starting the API. docker compose ps now shows db as (healthy). A restart policy (restart: on-failure) is another safety net.",
+        quiz: { question: "condition: service_healthy needs…", options: ["A healthcheck on the other service", "A volume", "A published port"], answer: 0 },
+        solve: [(h) => void h.writeFile("compose.yaml", COMPOSE_HEALTHY), "docker compose up -d", "curl localhost:3005"],
+    },
+    {
+        id: "keep",
+        world: 5,
+        icon: "📌",
+        title: "down, then up again",
+        story: "Add two notes with docker compose exec, then take the whole stack down and bring it up again. compose.yaml declares the pgdata volume.",
+        goal: "Add notes, run down and up -d, and see the notes still counted by curl localhost:3005.",
+        hint: (h) => {
+            if (!h.memo.keepInserted) return `docker compose exec db psql -U postgres -c "INSERT INTO notes VALUES ('pack bags'), ('book hotel')"`;
+            if (!h.memo.keepDown) return "docker compose down";
+            if (!isRunning(h, "project-api-1")) return "docker compose up -d";
+            return "curl localhost:3005";
+        },
+        check: (h, r) => {
+            if (r?.verb === "compose exec" && (r.extra.sql as { ok?: boolean } | undefined)?.ok) h.memo.keepInserted = true;
+            if (h.memo.keepInserted && r?.verb === "compose down" && !r.extra.volumesRemoved) h.memo.keepDown = true;
+            return !!h.memo.keepDown && curlOk(r, "project-api-1") && (notesFrom(r) ?? 0) >= 2;
+        },
+        learned: "down removed the containers and the network, but kept the volume, so the notes survived. docker compose down -v also deletes the volumes: use it only when you want a fresh database.",
+        quiz: { question: "docker compose down -v also removes…", options: ["The named volumes", "The images", "compose.yaml"], answer: 0 },
+        solve: [`docker compose exec db psql -U postgres -c "INSERT INTO notes VALUES ('pack bags'), ('book hotel')"`, "docker compose down", "docker compose up -d", "curl localhost:3005"],
+    },
+    {
+        id: "composebuild",
+        world: 5,
+        icon: "🏗",
+        title: "Build with compose",
+        story:
+            "A service can be built from your own Dockerfile with build: . instead of image:. Add the app service, then up -d --build. Change the message in server.js and run up -d --build again to ship the change.",
+        goal: "Run your app through compose on port 3006, change server.js, rebuild, and see the new message.",
+        hint: (h) => {
+            if (!/build:\s*\./.test(h.files["compose.yaml"] ?? "")) return "Add an app service with build: . and ports 3006:3000 (or use the button below), Save. Then: docker compose up -d --build";
+            if (!ct(h, "project-app-1")) return "docker compose up -d --build";
+            if ((h.memo.composeBuilds ?? 0) < 2) return 'Change the message in server.js (e.g. "v3" → "v4"), Save, then: docker compose up -d --build';
+            return "curl localhost:3006";
+        },
+        fix: { label: "✏️ Add the app service for me", file: "compose.yaml", apply: (h) => h.writeFile("compose.yaml", COMPOSE_BUILD(h.files["compose.yaml"] ?? COMPOSE_HEALTHY)) },
+        check: (h, r) => {
+            const msg = /res\.send\(\s*["'`](.+?)["'`]/.exec(h.files["server.js"] ?? "")?.[1];
+            return curlOk(r, "project-app-1") && (h.memo.composeBuilds ?? 0) >= 2 && !!msg && (http(r)?.body ?? "").includes(msg);
+        },
+        learned: "--build rebuilt the image and compose recreated only the app container: db and api kept running. This edit → build → run loop is how most teams develop.",
+        quiz: { question: "You changed server.js. Which command ships it in compose?", options: ["docker compose up -d --build", "docker compose restart", "docker compose ps"], answer: 0 },
+        solve: [
+            (h) => void h.writeFile("compose.yaml", COMPOSE_BUILD(h.files["compose.yaml"] ?? COMPOSE_HEALTHY)),
+            "docker compose up -d --build",
+            (h) => void h.writeFile("server.js", (h.files["server.js"] ?? SERVER_JS).replace(/v\d+/, "v9")),
+            "docker compose up -d --build",
+            "curl localhost:3006",
+        ],
+    },
+
+    // ================= World 7: Debug & ops =================
+    {
+        id: "exitcode",
+        world: 6,
+        icon: "🔢",
+        title: "Exit codes",
+        story: "When a container stops, its exit code tells you how: 0 is success, anything else is an error (137 means it was killed). Run a job that fails, then read its exit code.",
+        goal: 'Run alpine as job with sh -c "echo working; exit 3", then show its exit code with docker inspect.',
+        hint: (h) => (ct(h, "job") ? "docker inspect -f '{{.State.ExitCode}}' job" : 'docker run --name job alpine sh -c "echo working; exit 3"'),
+        check: (h, r) => ct(h, "job")?.exitCode === 3 && inspectOut(r) === "3",
+        learned: "docker ps -a shows Exited (3), and inspect -f picks one field out of the JSON. Scripts and CI use exit codes to decide whether a step failed.",
+        quiz: { question: "A container shows Exited (0). That means…", options: ["Its program finished successfully", "It crashed", "It was killed"], answer: 0 },
+        solve: ['docker run --name job alpine sh -c "echo working; exit 3"', "docker inspect -f '{{.State.ExitCode}}' job"],
+    },
+    {
+        id: "restartloop",
+        world: 6,
+        icon: "🔁",
+        title: "Crash loop",
+        story: "--restart on-failure brings a container back when it exits with an error. Point the notes API at a database that doesn't exist and watch docker ps.",
+        goal: "Run flaky with --restart on-failure, check its RestartCount, then remove it.",
+        hint: (h) => {
+            if (!ct(h, "flaky")) return h.memo.sawRestarts ? "docker ps -a" : "docker run -d --name flaky --restart on-failure -e DB_HOST=nowhere captain/notes-api:1.0";
+            if (!h.memo.sawRestarts) return "docker inspect -f '{{.RestartCount}}' flaky";
+            return "docker rm -f flaky";
+        },
+        check: (h, r) => {
+            if (inspectOut(r) !== undefined && Number(inspectOut(r)) >= 2 && r!.raw.includes("flaky")) h.memo.sawRestarts = true;
+            return !!h.memo.sawRestarts && !ct(h, "flaky");
+        },
+        learned: "Restarting (1), again and again, waiting longer each time. A restart policy helps with short hiccups, but it can't fix a wrong setting. The logs tell you why.",
+        quiz: { question: "A container keeps restarting. First thing to check?", options: ["docker logs", "docker images", "docker network ls"], answer: 0 },
+        solve: ["docker run -d --name flaky --restart on-failure -e DB_HOST=nowhere captain/notes-api:1.0", { waitFor: (h) => (ct(h, "flaky")?.restartCount ?? 0) >= 2 }, "docker inspect -f '{{.RestartCount}}' flaky", "docker rm -f flaky"],
+    },
+    {
+        id: "oomkill",
+        world: 6,
+        icon: "💥",
+        title: "OOMKilled",
+        story: "-m limits a container's memory. captain/report needs about 300MB. Run it with -m 64m, find out what happened, then give it enough memory.",
+        goal: "Run report with -m 64m, confirm OOMKilled with inspect, then run it again with -m 512m.",
+        hint: (h) => {
+            const c = ct(h, "report");
+            if (!c) return h.memo.sawOOM ? "docker run -d --name report -m 512m captain/report:1.0" : "docker run -d --name report -m 64m captain/report:1.0";
+            if (c.oomKilled && !h.memo.sawOOM) return "docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' report";
+            if (c.oomKilled || (c.memoryMi ?? 0) < 300) return "docker rm -f report";
+            return "docker ps";
+        },
+        check: (h, r) => {
+            if (/^true 137$/.test(inspectOut(r) ?? "")) h.memo.sawOOM = true;
+            const c = ct(h, "report");
+            return !!h.memo.sawOOM && !!c && c.state === "running" && (c.memoryMi ?? 0) >= 300;
+        },
+        learned: "Exit code 137 with OOMKilled true: the kernel killed it for going over its memory limit. Set limits so one container can't starve the others, but make them big enough.",
+        quiz: { question: "Exit code 137 and OOMKilled: true mean…", options: ["It used more memory than its limit", "Its image is missing", "It exited normally"], answer: 0 },
+        solve: ["docker run -d --name report -m 64m captain/report:1.0", "docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' report", "docker rm -f report", "docker run -d --name report -m 512m captain/report:1.0"],
+    },
+    {
+        id: "healthcmd",
+        world: 6,
+        icon: "🩺",
+        title: "Healthy or not?",
+        story: "Running doesn't mean working. A health check is a command Docker runs inside the container every few seconds. Run nginx with one and watch the STATUS in docker ps.",
+        goal: "Run nginx as hw with a curl health check and see (healthy) in docker ps.",
+        hint: (h) => (ct(h, "hw") ? "docker ps" : "docker run -d --name hw -p 8085:80 --health-cmd 'curl -f http://localhost/ || exit 1' --health-interval 5s nginx"),
+        check: (h, r) => r?.verb === "ps" && ct(h, "hw")?.health?.status === "healthy",
+        learned: "(health: starting) became (healthy). Compose, Swarm and orchestrators use health to decide when to send traffic or restart. Kubernetes has its own version: liveness and readiness probes.",
+        quiz: { question: "What does a container health check run?", options: ["A command inside the container", "A ping from your laptop", "docker logs"], answer: 0 },
+        solve: ["docker run -d --name hw -p 8085:80 --health-cmd 'curl -f http://localhost/ || exit 1' --health-interval 5s nginx", { waitFor: (h) => ct(h, "hw")?.health?.status === "healthy" }, "docker ps"],
+    },
+    {
+        id: "leak",
+        world: 6,
+        icon: "🕳",
+        title: "Who's eating memory?",
+        story: "Your laptop fan is spinning. Three containers are running: cart, sessions and orders. One of them leaks memory. Find it with docker stats and stop it.",
+        goal: "Find the leaking container with docker stats --no-stream and stop it.",
+        setup: (h) => {
+            const run = (name: string, ref: string) => {
+                if (ct(h, name)) return;
+                const img = h.imageByRef(ref) ?? h.pull(ref).image!;
+                const c = { id: h.hex(64), name, imageId: img.id, imageRef: ref, cmd: [...(img.config.Entrypoint ?? []), ...(img.config.Cmd ?? [])], state: "created" as const, exitCode: 0, oomKilled: false, created: h.now, ports: [], env: [], mounts: [], restart: "no" as const, user: "root", workdir: img.config.WorkingDir, fs: {}, logs: [], networks: ["bridge"], ips: {}, restartCount: 0, autoRemove: false, labels: {} };
+                h.containers.push(c);
+                h.start(h.containers[h.containers.length - 1]);
+            };
+            run("cart", "nginx:alpine");
+            run("sessions", "redis:7");
+            run("orders", "captain/leaky:1.0");
+        },
+        hint: (h) => (h.memo.sawStats ? "docker stop orders" : "docker stats --no-stream"),
+        check: (h, r) => {
+            if (r?.verb === "stats") h.memo.sawStats = true;
+            return !!h.memo.sawStats && ct(h, "orders")?.state !== "running" && isRunning(h, "cart") && isRunning(h, "sessions");
+        },
+        learned: "orders kept growing: run docker stats twice and compare. Its memory had no limit, so it could have used all of it. With -m 512m it would have been OOMKilled instead of slowing everything down.",
+        quiz: { question: "Which command shows memory use per container?", options: ["docker stats", "docker ps", "docker images"], answer: 0 },
+        solve: ["docker stats --no-stream", "docker stop orders"],
+    },
+
+    // ================= World 8: Ship it =================
+    {
+        id: "ecrtag",
+        world: 7,
+        icon: "🏷",
+        title: "Name it for the registry",
+        story: `To share an image, push it to a registry. Your company uses Amazon ECR. An image's name says where it goes: ${ECR}/myapp. Tag myapp:1.4 with that name.`,
+        goal: `Tag myapp:1.4 as ${ECR_IMAGE}.`,
+        hint: `docker tag myapp:1.4 ${ECR_IMAGE}`,
+        check: (h) => !!h.imageByRef(ECR_IMAGE),
+        learned: "A tag is just another name for the same image (same IMAGE ID in docker images). The part before the first / says which registry it belongs to. No registry part means Docker Hub.",
+        quiz: { question: `Where does ${ECR}/myapp:1.4 get pushed?`, options: ["Your Amazon ECR registry", "Docker Hub", "Your laptop"], answer: 0 },
+        solve: [`docker tag myapp:1.4 ${ECR_IMAGE}`],
+    },
+    {
+        id: "ecrlogin",
+        world: 7,
+        icon: "🔐",
+        title: "Log in to ECR",
+        story: "Try to push. The registry will refuse you. ECR uses short-lived tokens: the AWS CLI gets one and pipes it straight into docker login. The username is always AWS.",
+        goal: "See the push fail, then log in to ECR.",
+        hint: (h) => (h.memo.pushAuthFail ? LOGIN : `docker push ${ECR_IMAGE}`),
+        check: (h, r) => {
+            if (r?.verb === "push" && (r.extra.push as { auth?: boolean } | undefined)?.auth) h.memo.pushAuthFail = true;
+            return h.logins.includes(ECR);
+        },
+        learned: '"no basic auth credentials", then "Login Succeeded". The token lasts 12 hours. CI pipelines run this same line before every push.',
+        quiz: { question: "Why pipe the password with --password-stdin?", options: ["It stays out of your shell history", "It's faster", "ECR requires a TTY"], answer: 0 },
+        solve: [`docker push ${ECR_IMAGE}`, LOGIN],
+    },
+    {
+        id: "push",
+        world: 7,
+        icon: "📤",
+        title: "Push",
+        story: "Logged in, push again. If it complains about the repository, create it first with the AWS CLI. Push a second time when it works, and compare the output.",
+        goal: "Create the myapp repository and push myapp:1.4 to ECR.",
+        hint: (h) => (h.ecrRepos.includes("myapp") ? `docker push ${ECR_IMAGE}` : h.memo.pushRepoFail ? "aws ecr create-repository --repository-name myapp" : `docker push ${ECR_IMAGE}`),
+        check: (h, r) => {
+            if (r?.verb === "push" && (r.extra.push as { repo?: boolean } | undefined)?.repo) h.memo.pushRepoFail = true;
+            return !!h.registry[ECR_IMAGE];
+        },
+        learned: 'Each layer was uploaded once. Push again and every layer says "Layer already exists". Registries store layers by content, just like your laptop does.',
+        quiz: { question: "You push a new version that only changed your code. What gets uploaded?", options: ["Only the changed layers", "Every layer again", "Nothing"], answer: 0 },
+        solve: [`docker push ${ECR_IMAGE}`, "aws ecr create-repository --repository-name myapp", `docker push ${ECR_IMAGE}`],
+    },
+    {
+        id: "scout",
+        world: 7,
+        icon: "🛡",
+        title: "Scan before you ship",
+        story: "Images contain hundreds of packages, and some have known vulnerabilities (CVEs). docker scout checks them. Scan your app, then the big node:20 image, and compare.",
+        goal: "Run docker scout quickview on myapp:1.4 and on node:20.",
+        hint: (h) => (h.memo.scoutMyapp ? (h.imageByRef("node:20") ? "docker scout quickview node:20" : "docker pull node:20") : "docker scout quickview myapp:1.4"),
+        check: (h, r) => {
+            const sc = r?.extra?.scout as { ref?: string } | undefined;
+            if (sc?.ref === "myapp:1.4") h.memo.scoutMyapp = true;
+            return !!h.memo.scoutMyapp && sc?.ref === "node:20";
+        },
+        learned: "Your alpine-based app has almost nothing to fix, and the full node:20 image has dozens of findings, mostly from its operating system. Small base images make security much easier.",
+        quiz: { question: "Most vulnerabilities in an image usually come from…", options: ["The base image's OS packages", "Your own code", "The tag name"], answer: 0 },
+        solve: ["docker scout quickview myapp:1.4", "docker pull node:20", "docker scout quickview node:20"],
+    },
+    {
+        id: "fromregistry",
+        world: 7,
+        icon: "☁️",
+        title: "Run it from the registry",
+        story: "A server never sees your laptop: it pulls from the registry. Prove it works. Delete both local names of the image, then run it by its ECR name. Docker will pull it.",
+        goal: `Remove myapp:1.4 and ${ECR_IMAGE} locally, then run the ECR image as prod on port 3010 and curl it.`,
+        hint: (h) => {
+            if (!ct(h, "prod") && (h.imageByRef("myapp:1.4") || h.imageByRef(ECR_IMAGE)) && h.memo.registryPull !== ECR_IMAGE) return `docker rmi myapp:1.4 ${ECR_IMAGE}`;
+            if (!ct(h, "prod")) return `docker run -d --name prod -p 3010:3000 ${ECR_IMAGE}`;
+            return "curl localhost:3010";
+        },
+        check: (h, r) => h.memo.registryPull === ECR_IMAGE && curlOk(r, "prod"),
+        learned: `Docker pulled the image from ECR and ran it. That same name is what goes into Kubernetes: kubectl create deployment myapp --image=${ECR_IMAGE}. That's EKS Captain's world. You're a Container Hero! 🎉`,
+        quiz: { question: "How does a server get your image?", options: ["It pulls it from the registry", "From your laptop", "It builds it from Git every time"], answer: 0 },
+        solve: [`docker rmi myapp:1.4 ${ECR_IMAGE}`, `docker run -d --name prod -p 3010:3000 ${ECR_IMAGE}`, "curl localhost:3010"],
     },
 ];
 

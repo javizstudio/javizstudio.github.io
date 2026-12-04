@@ -158,6 +158,24 @@ export const CATALOG: BaseImage[] = [
     },
 ];
 
+// Demo apps for the later worlds (Node.js apps built on node:20-alpine)
+const demo = (repo: string, cmd: string, id: string, ports: number[] = [3000], health?: string): BaseImage => ({
+    repo,
+    tags: ["1.0", "latest"],
+    layers: [alpineBase, { id: "3c1d9e8f7a21", size: 128 * MB, createdBy: "ENV NODE_VERSION=20.18.0 … install node" }, { id, size: 6.4 * MB, createdBy: `COPY . /app # buildkit` }],
+    config: { Cmd: [cmd], Env: ["NODE_ENV=production"], ExposedPorts: ports, WorkingDir: "/app", ...(health ? { Healthcheck: { Test: ["CMD-SHELL", health], Interval: 5 } } : {}) },
+    bins: [...ALPINE_BINS, "node", "npm", cmd],
+    ageDays: 7,
+});
+CATALOG.push(
+    // Connects to Postgres at $DB_HOST with $DB_PASSWORD, then serves the number of notes on :3000
+    demo("captain/notes-api", "notes-api", "a1b2c3d4e5f6"),
+    // Builds a report and needs about 300 MiB of memory
+    demo("captain/report", "report", "b2c3d4e5f6a7", []),
+    // Leaks memory: grows by about 25 MiB every few seconds
+    demo("captain/leaky", "leaky", "c3d4e5f6a7b8"),
+);
+
 export function findBase(ref: string): { base: BaseImage; tag: string; repo: string } | undefined {
     const { repo, tag } = splitRef(ref);
     const base = CATALOG.find((b) => b.repo === repo && b.tags.includes(tag));
