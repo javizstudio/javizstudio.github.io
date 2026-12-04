@@ -4,7 +4,7 @@
 import { parseYaml } from "@/lib/k8s-sim";
 import { build } from "./build";
 import type { Container, DockerHost, Mount } from "./engine";
-import type { Line, Out } from "./cli";
+import { statusOf, type Line, type Out } from "./cli";
 import { containerExec } from "./inside";
 
 const out = (text: string): Line => ({ kind: "out", text });
@@ -102,9 +102,10 @@ function loadProject(h: DockerHost, file?: string): { services: Service[]; volum
 
 const projectContainers = (h: DockerHost) => h.containers.filter((c) => c.labels["com.docker.compose.project"] === PROJECT);
 const svcContainers = (h: DockerHost, svc: string) => projectContainers(h).filter((c) => c.labels["com.docker.compose.service"] === svc).sort((a, b) => a.name.localeCompare(b.name));
-const hashOf = (s: Service) => {
+/** Like compose's config hash: a change to the service or to its env_file contents recreates the container */
+const hashOf = (h: DockerHost, s: Service) => {
     let x = 0;
-    for (const ch of JSON.stringify(s.raw) + (s.build ? "b" : "")) x = (Math.imul(x, 31) + ch.charCodeAt(0)) | 0;
+    for (const ch of JSON.stringify(s.raw) + (s.build ? "b" : "") + s.envFile.map((f) => h.files[f.replace(/^\.\//, "")] ?? "").join("\0")) x = (Math.imul(x, 31) + ch.charCodeAt(0)) | 0;
     return (x >>> 0).toString(16);
 };
 
@@ -171,7 +172,7 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         ips: {},
         restartCount: 0,
         autoRemove: false,
-        labels: { "com.docker.compose.project": PROJECT, "com.docker.compose.service": s.name, "com.docker.compose.config-hash": hashOf(s) },
+        labels: { "com.docker.compose.project": PROJECT, "com.docker.compose.service": s.name, "com.docker.compose.config-hash": hashOf(h, s) },
         healthcheck: hc,
     };
 }
@@ -267,7 +268,7 @@ export function compose(h: DockerHost, tokens: string[]): Out {
                 }
                 const n = scale[s.name] ?? s.replicas;
                 const current = svcContainers(h, s.name);
-                const hash = hashOf(s);
+                const hash = hashOf(h, s);
                 for (let i = 1; i <= Math.max(n, current.length); i++) {
                     const name = `${PROJECT}-${s.name}-${i}`;
                     const existing = current.find((c) => c.name === name);
@@ -313,7 +314,7 @@ export function compose(h: DockerHost, tokens: string[]): Out {
         case "ps": {
             const list = projectContainers(h).filter((c) => has("-a") || has("--all") || c.state === "running" || c.state === "restarting");
             const rows = list.map((c) => {
-                const st = c.state === "running" ? `Up ${Math.max(1, h.now - (c.startedAt ?? h.now))} seconds${c.health ? ` (${c.health.status === "starting" ? "health: starting" : c.health.status})` : ""}` : c.state === "restarting" ? `Restarting (${c.exitCode})` : `Exited (${c.exitCode})`;
+                const st = statusOf(h, c);
                 return [c.name, c.imageRef, `"${c.cmd.join(" ").slice(0, 18)}…"`, c.labels["com.docker.compose.service"], st, c.state === "running" ? c.ports.map((p) => `0.0.0.0:${p.host}->${p.container}/tcp`).join(", ") : ""];
             });
             return { ...res, lines: tableLines([["NAME", "IMAGE", "COMMAND", "SERVICE", "STATUS", "PORTS"], ...rows]) };

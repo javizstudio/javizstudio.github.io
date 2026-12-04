@@ -4,9 +4,12 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { DockerHost, DockerShell, HELP, fmtSize, statusOf, type Container, type ExecResult } from "@/lib/docker-sim";
 import { WORLDS, missions, rankFor, worldStart } from "../docker-captain/missions";
 import { hostAt, prepareMission } from "../docker-captain/game";
-import { CourseDone, CourseOutline, CourseTopBar, FilesPanel, MissionCard, SavedBanner, Terminal, type Phase, type SimLine } from "./sim";
+import { incidentHost, pickIncidents, scoreFor, type Incident } from "../docker-captain/incidents";
+import { CourseDone, CourseOutline, CourseTopBar, FilesPanel, IncidentCard, MissionCard, SavedBanner, Terminal, fmtTime, type Phase, type SimIncidentRun, type SimLine } from "./sim";
 
 type Game = { host: DockerHost; shell: DockerShell };
+type IncidentRun = SimIncidentRun<Incident>;
+const INCIDENT_ROUNDS = 5;
 type Tab = "laptop" | "files";
 type Saved = { step: number; stars: number; quizStars: number };
 
@@ -40,6 +43,10 @@ export default function DockerCaptain() {
     const [saved, setSaved] = useState<Saved | null>(null);
     const [busy, setBusy] = useState(false);
     const [showOutline, setShowOutline] = useState(false);
+    const [incident, setIncident] = useState<IncidentRun | null>(null);
+    const [nowMs, setNowMs] = useState(0);
+    /** Incident mode was started from the "course finished" screen */
+    const [fromDone, setFromDone] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
 
     const mission = missions[Math.min(step, missions.length - 1)];
@@ -65,6 +72,7 @@ export default function DockerCaptain() {
 
     // ---------- time keeps passing ----------
     const complete = (res: ExecResult | undefined) => {
+        if (incident) return;
         if (phase !== "play" || !mission.check(h, res)) return;
         setLines((l) => [...l, { kind: "info", text: `🎉 Mission complete! ${mission.learned}` }]);
         setStars((s) => s + (showHint ? 1 : 2));
@@ -76,6 +84,11 @@ export default function DockerCaptain() {
         h.tick();
         setVersion(h.version);
         complete(last);
+        if (incident && !incident.endedAt && !incident.finished) {
+            const now = Date.now();
+            setNowMs(now);
+            if (incident.list[incident.round].fixed(h)) resolveIncident(now, false);
+        }
     });
 
     useEffect(() => {
@@ -105,7 +118,7 @@ export default function DockerCaptain() {
     // ---------- commands ----------
     function submit(raw: string) {
         const cmd = raw.trim();
-        if (!cmd || phase !== "play") return;
+        if (!cmd || (!incident && phase !== "play")) return;
         const res = game.shell.exec(cmd);
         setInput("");
         setVersion(h.version);
@@ -167,6 +180,64 @@ export default function DockerCaptain() {
         }, 20);
     }
 
+    // ---------- incident mode ----------
+    function loadIncident(list: Incident[], round: number, results: IncidentRun["results"]) {
+        setBusy(true);
+        setTimeout(() => {
+            const inc = list[round];
+            const g = incidentHost(inc);
+            const now = Date.now();
+            setGame(g);
+            setIncident({ list, round, startedAt: now, hint: false, results });
+            setNowMs(now);
+            setOpenFile("compose.yaml");
+            setDraft(g.host.files["compose.yaml"] ?? "");
+            setTab("laptop");
+            setLast(undefined);
+            setLines([
+                { kind: "info", text: `🚨 Incident ${round + 1}/${list.length} · ${inc.severity}` },
+                { kind: "err", text: `📟 ${inc.alert}` },
+                { kind: "info", text: "You're on call for prod-1, a server that runs the notes service with docker compose (web on :8080, api on :3005, db). Its project folder is in the Files tab: compose.yaml, .env and RUNBOOK.md. Find the cause and fix it. The timer is running." },
+            ]);
+            setBusy(false);
+            setTimeout(() => inputRef.current?.focus(), 0);
+        }, 20);
+    }
+
+    function startIncidents() {
+        setShowOutline(false);
+        if (phase === "done") {
+            setFromDone(true);
+            setPhase("play");
+        }
+        loadIncident(pickIncidents(INCIDENT_ROUNDS), 0, []);
+    }
+
+    function resolveIncident(now: number, gaveUp: boolean) {
+        if (!incident || incident.endedAt) return;
+        const inc = incident.list[incident.round];
+        const seconds = Math.round((now - incident.startedAt) / 1000);
+        const points = gaveUp ? 0 : scoreFor(seconds, incident.hint);
+        setIncident({ ...incident, endedAt: now, gaveUp, results: [...incident.results, { id: inc.id, alert: inc.alert, seconds, hint: incident.hint, points, gaveUp }] });
+        setLines((l) => [...l, { kind: "info", text: gaveUp ? `🏳 Cause: ${inc.cause}` : `✅ Resolved in ${fmtTime(seconds)} (+${points} points). ${inc.cause}` }]);
+    }
+
+    function nextIncident() {
+        if (!incident) return;
+        if (incident.round + 1 >= incident.list.length) setIncident({ ...incident, finished: true });
+        else loadIncident(incident.list, incident.round + 1, incident.results);
+    }
+
+    function leaveIncidents() {
+        setIncident(null);
+        if (fromDone) {
+            setFromDone(false);
+            setPhase("done");
+            return;
+        }
+        jumpTo(step, { step, stars, quizStars });
+    }
+
     function restart() {
         localStorage.removeItem(SAVE_KEY);
         jumpTo(0);
@@ -188,9 +259,14 @@ export default function DockerCaptain() {
                 worlds={WORLDS}
                 missions={missions}
                 actions={
-                    <button type="button" onClick={restart} className="btn-chunky btn-chunky-primary">
-                        🔄 Play again
-                    </button>
+                    <>
+                        <button type="button" onClick={startIncidents} className="btn-chunky btn-chunky-primary">
+                            🚨 Try incident mode
+                        </button>
+                        <button type="button" onClick={restart} className="btn-chunky btn-chunky-sunny">
+                            🔄 Play again
+                        </button>
+                    </>
                 }
             />
         );
@@ -211,6 +287,23 @@ export default function DockerCaptain() {
                 rank={rank}
                 stars={stars + quizStars}
                 maxStars={maxStars}
+                extra={
+                    incident ? (
+                        <button type="button" disabled={busy} onClick={leaveIncidents} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
+                            ↩ Back to course
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            disabled={busy}
+                            onClick={startIncidents}
+                            className="rounded-full border-2 border-[#dc2626] bg-[#fee2e2] px-3 py-1 text-sm font-semibold text-[#991b1b] hover:bg-[#fecaca]"
+                            title="5 random production incidents on a compose server. No hints unless you pay for them."
+                        >
+                            🚨 Incident mode
+                        </button>
+                    )
+                }
             />
 
             {showOutline && (
@@ -232,39 +325,53 @@ export default function DockerCaptain() {
 
             <div className="grid flex-1 gap-4 lg:h-[calc(100vh-9.5rem)] lg:min-h-[36rem] lg:flex-none lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]">
                 <div className="flex min-h-0 flex-col gap-3 lg:overflow-hidden">
-                    <MissionCard
-                        mission={mission}
-                        worlds={WORLDS}
-                        step={step}
-                        total={missions.length}
-                        phase={phase}
-                        hint={hintText}
-                        hintIsCommand={isCommand(hintText)}
-                        showHint={showHint}
-                        onShowHint={() => setShowHint(true)}
-                        onUseHint={(cmd) => {
-                            setInput(cmd);
-                            inputRef.current?.focus();
-                        }}
-                        picked={picked}
-                        onAnswer={answer}
-                        onNext={nextMission}
-                        hintAction={
-                            mission.fix
-                                ? {
-                                      label: mission.fix.label,
-                                      onClick: () => {
-                                          mission.fix!.apply(h);
-                                          setVersion(h.version);
-                                          const f = mission.fix!.file;
-                                          setOpenFile(f);
-                                          setDraft(h.files[f] ?? "");
-                                          setLines((l) => [...l, { kind: "info", text: "✏️ File updated. See the Files tab." }]);
-                                      },
-                                  }
-                                : undefined
-                        }
-                    />
+                    {incident ? (
+                        <IncidentCard
+                            run={incident}
+                            settingUp="setting up the server"
+                            nowMs={nowMs}
+                            busy={busy}
+                            onHint={() => setIncident({ ...incident, hint: true })}
+                            onGiveUp={() => resolveIncident(Date.now(), true)}
+                            onNext={nextIncident}
+                            onAgain={startIncidents}
+                            onLeave={leaveIncidents}
+                        />
+                    ) : (
+                        <MissionCard
+                            mission={mission}
+                            worlds={WORLDS}
+                            step={step}
+                            total={missions.length}
+                            phase={phase}
+                            hint={hintText}
+                            hintIsCommand={isCommand(hintText)}
+                            showHint={showHint}
+                            onShowHint={() => setShowHint(true)}
+                            onUseHint={(cmd) => {
+                                setInput(cmd);
+                                inputRef.current?.focus();
+                            }}
+                            picked={picked}
+                            onAnswer={answer}
+                            onNext={nextMission}
+                            hintAction={
+                                mission.fix
+                                    ? {
+                                          label: mission.fix.label,
+                                          onClick: () => {
+                                              mission.fix!.apply(h);
+                                              setVersion(h.version);
+                                              const f = mission.fix!.file;
+                                              setOpenFile(f);
+                                              setDraft(h.files[f] ?? "");
+                                              setLines((l) => [...l, { kind: "info", text: "✏️ File updated. See the Files tab." }]);
+                                          },
+                                      }
+                                    : undefined
+                            }
+                        />
+                    )}
                     <Terminal
                         id="docker-cmd"
                         lines={lines}
@@ -272,14 +379,14 @@ export default function DockerCaptain() {
                         setInput={setInput}
                         onSubmit={submit}
                         inputRef={inputRef}
-                        disabled={phase !== "play" || busy}
-                        placeholder={phase === "play" ? "type a command… (Tab completes names)" : "answer the quiz to continue"}
-                        quick={["docker ps -a", "docker images", "docker volume ls", "docker system df"]}
+                        disabled={(!incident && phase !== "play") || busy}
+                        placeholder={incident || phase === "play" ? "type a command… (Tab completes names)" : "answer the quiz to continue"}
+                        quick={incident ? ["docker compose ps -a", "docker compose logs", "curl localhost:3005", "curl localhost:8080"] : ["docker ps -a", "docker images", "docker volume ls", "docker system df"]}
                         onHelp={() => setLines((l) => [...l, { kind: "cmd", text: "help" }, ...HELP])}
                         completions={completions}
                         prompt={
                             <>
-                                captain@laptop <span className="text-[#7dd3fc]">~/project</span>
+                                captain@{incident ? "prod-1" : "laptop"} <span className="text-[#7dd3fc]">~/project</span>
                             </>
                         }
                     />
@@ -296,15 +403,16 @@ export default function DockerCaptain() {
                                 onClick={() => setTab(t)}
                                 className={`rounded-full border-2 px-4 py-1 text-sm font-bold ${tab === t ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card"}`}
                             >
-                                {t === "laptop" ? "💻 Laptop" : `📄 Files (${Object.keys(h.files).length})`}
+                                {t === "laptop" ? (incident ? "🖥 prod-1" : "💻 Laptop") : `📄 Files (${Object.keys(h.files).length})`}
                             </button>
                         ))}
                     </div>
                     {tab === "laptop" ? (
                         <LaptopView
                             host={h}
+                            title={incident ? "🖥 Server prod-1" : "💻 Your laptop"}
                             onContainerClick={(c) => {
-                                if (phase !== "play") return;
+                                if (!incident && phase !== "play") return;
                                 setInput(`docker logs ${c.name}`);
                                 inputRef.current?.focus();
                             }}
@@ -353,7 +461,7 @@ function stateStyle(c: Container): { label: string; cls: string } {
     return { label: "Created", cls: "bg-[#60a5fa] text-white" };
 }
 
-function LaptopView({ host: h, onContainerClick }: { host: DockerHost; onContainerClick: (c: Container) => void }) {
+function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; title: string; onContainerClick: (c: Container) => void }) {
     const published = h.containers.filter((c) => c.state === "running").flatMap((c) => c.ports.map((p) => ({ c, p })));
     const imgTotal = h.images.reduce((n, i) => n + h.imageSize(i), 0);
     const containers = [...h.containers].sort((a, b) => b.created - a.created);
@@ -361,7 +469,7 @@ function LaptopView({ host: h, onContainerClick }: { host: DockerHost; onContain
     return (
         <section aria-label="Your laptop" className="flex min-h-80 flex-1 flex-col overflow-y-auto rounded-3xl border-4 border-[#1d63ed] bg-[linear-gradient(180deg,#0b2a5b,#0f3d7a)] p-4 text-white">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-bold">💻 Your laptop · 🐳 Docker Engine 27.3</h2>
+                <h2 className="text-lg font-bold">{title} · 🐳 Docker Engine 27.3</h2>
                 <span className="rounded-full bg-white/15 px-3 py-0.5 text-sm font-semibold" title="Disk used by images">
                     💽 images {fmtSize(imgTotal)}
                 </span>

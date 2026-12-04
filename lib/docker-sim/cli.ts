@@ -610,7 +610,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         case "volume-inspect": {
             const v = h.volumes.find((x) => x.name === rest[0]);
             if (!v) return fail(`Error response from daemon: get ${rest[0]}: no such volume`);
-            return { ...res, lines: JSON.stringify([{ CreatedAt: "2025-01-08T09:00:00Z", Driver: "local", Labels: null, Mountpoint: `/var/lib/docker/volumes/${v.name}/_data`, Name: v.name, Options: null, Scope: "local" }], null, 4).split("\n").map(out) };
+            return { ...res, lines: JSON.stringify([{ CreatedAt: new Date(Date.UTC(2025, 0, 6, 9, 0, 0) + v.created * 1000).toISOString().replace(/\.\d+Z$/, "Z"), Driver: "local", Labels: Object.keys(v.labels).some((k) => !k.startsWith("sim.")) ? Object.fromEntries(Object.entries(v.labels).filter(([k]) => !k.startsWith("sim."))) : null, Mountpoint: `/var/lib/docker/volumes/${v.name}/_data`, Name: v.name, Options: null, Scope: "local" }], null, 4).split("\n").map(out) };
         }
         case "volume-rm": {
             const a = parse(rest, [], false, { f: "force" });

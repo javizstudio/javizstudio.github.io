@@ -389,7 +389,7 @@ export class DockerHost {
     }
 
     /** Ask a running container's app for a page. Used by curl on the host and inside containers. */
-    request(c: Container, port: number, path: string): { status: number; body: string[] } | { error: string } {
+    request(c: Container, port: number, path: string, quiet = false): { status: number; body: string[] } | { error: string } {
         const p = c.program;
         if (c.state !== "running" || !p) return { error: "refused" };
         if (p.kind !== "server" || p.port !== port) return { error: "reset" };
@@ -397,22 +397,36 @@ export class DockerHost {
         if (p.app === "nginx") {
             const file = path === "/" || path.endsWith("/") ? `${path}index.html` : path;
             const html = this.readFile(c, `/usr/share/nginx/html${file}`);
-            this.log(c, `172.17.0.1 - - [${stamp(this.now)}] "GET ${path} HTTP/1.1" ${html === undefined ? 404 : 200} ${html?.length ?? 153} "-" "curl/8.7.1" "-"`);
+            if (!quiet) this.log(c, `172.17.0.1 - - [${stamp(this.now)}] "GET ${path} HTTP/1.1" ${html === undefined ? 404 : 200} ${html?.length ?? 153} "-" "curl/8.7.1" "-"`);
             if (html === undefined) return { status: 404, body: ["<html>", "<head><title>404 Not Found</title></head>", "<body>", "<center><h1>404 Not Found</h1></center>", "<hr><center>nginx/1.27.2</center>", "</body>", "</html>"] };
             return { status: 200, body: html.replace(/\n$/, "").split("\n") };
         }
         if (p.app === "api") {
-            const db = this.containers.find((x) => x.id === p.db && x.state === "running");
+            const db = this.apiDatabase(c);
             if (!db) return { status: 500, body: ['{"error":"lost connection to the database"}'] };
             const notes = notesIn(this, db);
-            this.log(c, `GET ${path} 200`);
+            if (!quiet) this.log(c, `GET ${path} 200`);
             return { status: 200, body: [`{"status":"connected","database":"${p.message}","notes":${notes}}`] };
         }
         if (p.app === "node" || p.app === "python") {
-            this.log(c, `GET ${path} 200`);
+            if (!quiet) this.log(c, `GET ${path} 200`);
             return { status: 200, body: [p.message ?? "OK"] };
         }
         return { error: "reset" };
+    }
+
+    /** The database a notes-api container talks to. Like a real connection pool, it reconnects when the old one is gone. */
+    apiDatabase(c: Container): Container | undefined {
+        const p = c.program;
+        if (p?.kind !== "server" || p.app !== "api") return undefined;
+        const db = this.containers.find((x) => x.id === p.db && x.state === "running");
+        if (db) return db;
+        const again = this.resolve(c, p.message ?? "db");
+        const ap = again?.program;
+        if (!again || ap?.kind !== "server" || ap.app !== "postgres" || this.now - (again.startedAt ?? 0) < ap.readyAfter) return undefined;
+        if ((this.envOf(c).DB_PASSWORD ?? "") !== (this.envOf(again).POSTGRES_PASSWORD ?? "")) return undefined;
+        p.db = again.id;
+        return again;
     }
 
     portOwner(hostPort: number): { c: Container; containerPort: number } | undefined {

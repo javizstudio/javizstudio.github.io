@@ -9,7 +9,7 @@
     "lint": "eslint",
     "predeploy": "npm run build",
     "deploy": "touch out/.nojekyll && gh-pages -d out -b gh-pages",
-    "test:k8s": "tsx lib/k8s-sim/engine.test.ts && tsx app/playground/eks-captain/missions.test.ts && tsx app/playground/eks-captain/incidents.test.ts && tsx app/playground/docker-captain/missions.test.ts"
+    "test:k8s": "tsx lib/k8s-sim/engine.test.ts && tsx app/playground/eks-captain/missions.test.ts && tsx app/playground/eks-captain/incidents.test.ts && tsx app/playground/docker-captain/missions.test.ts && tsx app/playground/docker-captain/incidents.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
