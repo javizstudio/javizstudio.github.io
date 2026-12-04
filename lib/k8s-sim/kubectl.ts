@@ -929,12 +929,14 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
 
         case "set": {
             const [what, ...r] = rest;
-            const t = targets(r.filter((x) => !x.includes("=") || x.includes("/")));
+            // "container=image" assignments (images may contain "/") vs the resource words
+            const isAssign = (x: string) => /^[\w*.-]+=/.test(x) && !/^(deployment|deploy|deployments)\//.test(x);
+            const t = targets(r.filter((x) => !isAssign(x)));
             const kind = t.kinds[0];
             const name = t.names[0];
             if (!kind || kind.kind !== "Deployment" || !name) throw new KubeError("error: Try: kubectl set image deployment/web nginx=nginx:1.27", "BadRequest");
             must(ctx, "patch", kind, ns, name);
-            const assigns = r.filter((x) => x.includes("=") && !x.includes("/"));
+            const assigns = r.filter(isAssign);
             if (what === "image") {
                 if (assigns.length === 0) throw new KubeError("error: at least one image update is required. Use: nginx=nginx:1.27", "BadRequest");
                 c.update("Deployment", ns, name, (d) => {
@@ -1216,7 +1218,36 @@ function run(ctx: Ctx, verb: string, rest: string[]): void {
         }
 
         case "taint": {
-            throw new KubeError("error: kubectl taint isn't part of this practice cluster. Karpenter NodePools set taints for you.", "BadRequest");
+            // kubectl taint nodes <name> key=value:Effect | key:Effect- | key-
+            const words = rest.filter((x) => !x.startsWith("-"));
+            const [kindWord, nameArg, ...specs] = words[0]?.includes("/") ? [words[0].split("/")[0], words[0].split("/")[1], ...words.slice(1)] : words;
+            if (kindOf(kindWord ?? "")?.kind !== "Node" || !nameArg || specs.length === 0) throw new KubeError("error: Try: kubectl taint nodes <node> dedicated=batch:NoSchedule  (add - at the end to remove)", "BadRequest");
+            const node = c.get("Node", undefined, nameArg);
+            if (!node) throw new KubeError(`nodes "${nameArg}" not found`, "NotFound");
+            must(ctx, "patch", infoFor("Node"), undefined, nameArg);
+            const removals = rest.filter((x) => x.endsWith("-") && x.length > 1 && x !== nameArg);
+            const adds = specs.filter((x) => !x.endsWith("-"));
+            let taints: any[] = [...(node.spec.taints ?? [])];
+            for (const r of removals) {
+                const body = r.slice(0, -1);
+                const [kv, effect] = body.split(":");
+                const key = kv.split("=")[0];
+                const before = taints.length;
+                taints = taints.filter((t) => !(t.key === key && (!effect || t.effect === effect)));
+                if (taints.length === before) throw new KubeError(`error: taint "${body}" not found`, "NotFound");
+            }
+            for (const a of adds) {
+                const m = /^([\w./-]+)(?:=([\w./-]*))?:(NoSchedule|PreferNoSchedule|NoExecute)$/.exec(a);
+                if (!m) throw new KubeError(`error: invalid taint spec: ${a}. Use key=value:NoSchedule, key=value:PreferNoSchedule or key=value:NoExecute`, "BadRequest");
+                const [, key, value, effect] = m;
+                const same = taints.find((t) => t.key === key && t.effect === effect);
+                if (same && !hasFlag(args, "overwrite")) throw new KubeError(`error: node ${nameArg} already has ${key} taint(s) with same effect(s) and --overwrite is false`, "BadRequest");
+                taints = [...taints.filter((t) => !(t.key === key && t.effect === effect)), { key, ...(value ? { value } : {}), effect, ...(effect === "NoExecute" ? { timeAdded: String(c.now) } : {}) }];
+                c.memo.taintedAt = { ...(c.memo.taintedAt ?? {}), [`${nameArg}/${key}`]: c.now };
+            }
+            c.update("Node", undefined, nameArg, (n) => (n.spec.taints = taints));
+            lines.push(out(`node/${nameArg} ${adds.length ? "tainted" : "untainted"}`));
+            return;
         }
 
         case "auth": {

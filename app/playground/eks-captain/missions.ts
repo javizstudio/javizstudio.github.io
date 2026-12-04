@@ -1,7 +1,7 @@
 // Missions for EKS Captain. They run on the offline engine in lib/k8s-sim.
 // Each mission has a check (is the goal met?) and solve steps (used by tests and by "jump to world").
 
-import { Cluster, podActive, podReady, anyDeploymentReady, authorize, identityFor, infoFor, parseMem, upFor, ADDON_VERSIONS, type ExecResult, type Obj } from "@/lib/k8s-sim";
+import { Cluster, podActive, podReady, podsOn, isDaemonPod, anyDeploymentReady, authorize, identityFor, infoFor, parseMem, upFor, ADDON_VERSIONS, type ExecResult, type Obj } from "@/lib/k8s-sim";
 
 type ExecInfo = { pod: string; podUid: string; read?: string; readOk?: boolean; storage?: string };
 
@@ -17,6 +17,7 @@ export const WORLDS = [
     { icon: "💾", title: "Storage & batch", summary: "PVCs and StorageClasses, the EBS CSI driver, volumes and zones, StatefulSets, Jobs, CronJobs." },
     { icon: "🛡", title: "EKS security", summary: "IAM identities, EKS access entries and access policies, EKS Pod Identity for AWS access, NetworkPolicy with the VPC CNI." },
     { icon: "⬆", title: "Upgrade day", summary: "Versions and upgrade insights, removed APIs, control plane upgrade, add-on updates, rolling node upgrades and Karpenter drift." },
+    { icon: "🧲", title: "Scheduling control", summary: "Taints and tolerations, nodeSelector and labels, NoExecute evictions, spreading across availability zones, pod anti-affinity." },
 ] as const;
 
 export const RANKS = [
@@ -112,6 +113,12 @@ const hasCreds = (p?: Obj) => !!p?.spec.containers[0].env?.some((e: { name: stri
 const backToDefault = (c: Cluster) => (c.awsProfile !== "default" ? "unset AWS_PROFILE" : null);
 const allNodesOn = (c: Cluster, v: string) => c.list("Node").every((n) => n.status.nodeInfo.kubeletVersion.startsWith(`v${v}.`));
 const addonAt = (c: Cluster, name: string, k8s: string) => c.addons.find((a) => a.name === name)?.version === ADDON_VERSIONS[k8s]?.[name];
+
+/** The node group node used for batch work in World 12 */
+const batchNode = (c: Cluster) => c.list("Node").find((n) => n.metadata.labels?.dedicated === "batch") ?? c.list("Node").find((n) => (n.spec.taints ?? []).some((t: { key: string }) => t.key === "dedicated"));
+const pickNode = (c: Cluster) => batchNode(c)?.metadata.name ?? groupNodes(c).find((n) => !n.spec.unschedulable)?.metadata.name ?? "<node-name>";
+const hasTaint = (n: Obj | undefined, key: string, effect?: string) => !!(n?.spec.taints ?? []).some((t: { key: string; effect: string }) => t.key === key && (!effect || t.effect === effect));
+const zoneOf = (c: Cluster, p: Obj) => c.get("Node", undefined, p.spec.nodeName)?.metadata.labels?.["topology.kubernetes.io/zone"];
 
 // ---------- files the missions hand to the player ----------
 const SHOP_SVC = `# A teammate wrote this Service for the shop. Apply it, then test it.
@@ -564,6 +571,109 @@ spec:
           - name: report
             image: busybox:1.36
             command: ["sh", "-c", "echo building weekly report"]
+`;
+
+const BATCH = `# Batch workers belong on the reserved node.
+# The toleration lets them onto the tainted node. The nodeSelector sends them there.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: batch
+  labels:
+    app: batch
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: batch
+  template:
+    metadata:
+      labels:
+        app: batch
+    spec:
+      nodeSelector:
+        dedicated: batch
+      tolerations:
+      - key: dedicated
+        operator: Equal
+        value: batch
+        effect: NoSchedule
+      containers:
+      - name: batch
+        image: busybox:1.36
+        command: ["sh", "-c", "sleep infinity"]
+        resources:
+          requests:
+            cpu: 100m
+`;
+
+const FRONTEND = `# 6 frontend pods spread evenly over 3 availability zones.
+# maxSkew: 1 means zones may differ by at most one pod.
+# minDomains: 3 means: don't settle for fewer than 3 zones.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    app: frontend
+spec:
+  replicas: 6
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        minDomains: 3
+        labelSelector:
+          matchLabels:
+            app: frontend
+      containers:
+      - name: nginx
+        image: nginx:1.27
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+`;
+
+const CACHE = `# Never put two cache pods on the same node: if a node dies, only one copy is lost.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache
+  labels:
+    app: cache
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: cache
+  template:
+    metadata:
+      labels:
+        app: cache
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: cache
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - name: redis
+        image: redis:7.2
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
 `;
 
 export const missions: Mission[] = [
@@ -1704,6 +1814,100 @@ export const missions: Mission[] = [
         learned: "Every node now runs 1.31, and web never dropped below 2 pods. Control plane, then add-ons, then nodes, one minor version at a time. You've upgraded a cluster! 🎉",
         quiz: { question: "What protected web during the node upgrade?", options: ["Its PodDisruptionBudget", "Its LoadBalancer", "Its ConfigMap"], answer: 0 },
         solve: ["eksctl upgrade nodegroup --cluster my-cluster --name workers --kubernetes-version 1.31", { waitFor: (c) => allNodesOn(c, "1.31") && !c.list("Node").some((n) => n.status._draining) }],
+    },
+    // ================= World 12: Scheduling control =================
+    {
+        id: "taint",
+        world: 11,
+        icon: "🚫",
+        title: "Reserve a node",
+        story:
+            "The data team wants a node only for batch work. A taint on a node repels pods: only pods that tolerate it may be scheduled there. Taint one node, then scale web to 6 and watch where the new pods go.",
+        goal: "Taint a node with dedicated=batch:NoSchedule, then scale web to 6 pods.",
+        hint: (c) => (!c.list("Node").some((n) => hasTaint(n, "dedicated", "NoSchedule")) ? `kubectl taint nodes ${pickNode(c)} dedicated=batch:NoSchedule` : "kubectl scale deployment web --replicas=6"),
+        check: (c) => {
+            const n = c.list("Node").find((x) => hasTaint(x, "dedicated", "NoSchedule"));
+            const at = n ? c.memo.taintedAt?.[`${n.metadata.name}/dedicated`] : undefined;
+            if (!n || at === undefined || !settled(c, "default", "web") || dep(c, "default", "web")!.spec.replicas < 6) return false;
+            return podsOf(c, "default", "web").every((p) => p.metadata.creationTimestamp <= at || p.spec.nodeName !== n.metadata.name);
+        },
+        learned: "No new web pod landed on the tainted node. NoSchedule doesn't move pods that were already there; it only stops new ones. kubectl describe node shows the taint.",
+        quiz: { question: "A node has a NoSchedule taint. Pods already running there…", options: ["Keep running", "Are evicted", "Are restarted"], answer: 0 },
+        solve: [(c) => `kubectl taint nodes ${pickNode(c)} dedicated=batch:NoSchedule`, "kubectl scale deployment web --replicas=6"],
+    },
+    {
+        id: "noexecute",
+        world: 11,
+        icon: "⚡",
+        title: "Clear the node",
+        story:
+            "The reserved node is still full of old pods: NoSchedule never moves running pods, and a t3.medium on EKS holds at most 17 pods. A NoExecute taint evicts every pod that doesn't tolerate it, right away. Add one to clear the node, then remove it. The dedicated taint keeps new pods out.",
+        goal: "Add maintenance=true:NoExecute to the tainted node, then remove it again.",
+        hint: (c) => {
+            if (!c.memo.noExecuteEvictions) return `kubectl taint nodes ${pickNode(c)} maintenance=true:NoExecute`;
+            if (c.list("Node").some((n) => hasTaint(n, "maintenance"))) return `kubectl taint nodes ${pickNode(c)} maintenance=true:NoExecute-`;
+            return `kubectl describe node ${pickNode(c)}`;
+        },
+        check: (c) => {
+            const n = batchNode(c);
+            return (c.memo.noExecuteEvictions ?? 0) > 0 && !!n && !c.list("Node").some((x) => hasTaint(x, "maintenance")) && podsOn(c, n).filter((p) => !isDaemonPod(p) && !p.metadata.deletionTimestamp).length === 0;
+        },
+        learned: "Every pod without a matching toleration was evicted at once, even past PodDisruptionBudgets, and moved elsewhere. Only DaemonSet pods stayed. For planned maintenance, kubectl drain is gentler because it respects PDBs.",
+        quiz: { question: "How is a NoExecute taint different from NoSchedule?", options: ["It also evicts running pods", "It only affects new pods", "It deletes the node"], answer: 0 },
+        solve: [(c) => `kubectl taint nodes ${pickNode(c)} maintenance=true:NoExecute`, (c) => `kubectl taint nodes ${pickNode(c)} maintenance=true:NoExecute-`, { waitFor: (c) => podsOn(c, batchNode(c)!).every((p) => isDaemonPod(p)) }],
+    },
+    {
+        id: "toleration",
+        world: 11,
+        icon: "🎟",
+        title: "Batch only there",
+        story:
+            "The node is empty and reserved. A toleration lets a pod onto a tainted node, but doesn't send it there. To pin batch pods to that node, label the node and use a nodeSelector. batch.yaml has both.",
+        goal: "Label the tainted node dedicated=batch, then apply batch.yaml.",
+        hint: (c) => (batchNode(c)?.metadata.labels?.dedicated !== "batch" ? `kubectl label node ${pickNode(c)} dedicated=batch` : "kubectl apply -f batch.yaml"),
+        check: (c) => {
+            const n = batchNode(c);
+            return !!n && hasTaint(n, "dedicated") && settled(c, "default", "batch") && podsOf(c, "default", "batch").every((p) => p.spec.nodeName === n.metadata.name);
+        },
+        learned: "Taint plus toleration keeps other pods off. Label plus nodeSelector pulls these pods in. Real setups use both, for GPU nodes and for nodes with licences or special hardware.",
+        quiz: { question: "A pod tolerates a taint but has no nodeSelector. Where can it run?", options: ["On the tainted node or any other node", "Only on the tainted node", "Nowhere"], answer: 0 },
+        files: { "batch.yaml": BATCH },
+        solve: [(c) => `kubectl label node ${pickNode(c)} dedicated=batch`, "kubectl apply -f batch.yaml"],
+    },
+    {
+        id: "spread",
+        world: 11,
+        icon: "🗺",
+        title: "Spread across zones",
+        story:
+            "An AWS availability zone can fail. If all your pods sit in one zone, so does your app. frontend.yaml spreads 6 pods over 3 zones. Your nodes might not cover all 3, but Karpenter will see why pods are Pending and launch nodes in the right zones.",
+        goal: "Apply frontend.yaml and wait until 6 frontend pods run in 3 zones, 2 per zone.",
+        hint: (c) => (dep(c, "default", "frontend") ? "kubectl get pods -l app=frontend -o wide" : "kubectl apply -f frontend.yaml"),
+        check: (c) => {
+            if (!settled(c, "default", "frontend", 6)) return false;
+            const counts: Record<string, number> = {};
+            for (const p of podsOf(c, "default", "frontend")) counts[zoneOf(c, p) ?? "?"] = (counts[zoneOf(c, p) ?? "?"] ?? 0) + 1;
+            const v = Object.values(counts);
+            return v.length === 3 && Math.max(...v) - Math.min(...v) <= 1;
+        },
+        learned: "2 pods per zone. If a zone goes down, 4 of 6 keep serving. Use kubectl get nodes -L topology.kubernetes.io/zone to see where your nodes are.",
+        quiz: { question: "maxSkew: 1 over zones means…", options: ["Zones differ by at most 1 pod", "Only 1 pod per zone", "1 zone at most"], answer: 0 },
+        files: { "frontend.yaml": FRONTEND },
+        solve: ["kubectl apply -f frontend.yaml", { waitFor: (c) => settled(c, "default", "frontend", 6) }],
+    },
+    {
+        id: "antiaffinity",
+        world: 11,
+        icon: "🧩",
+        title: "One per node",
+        story: "Three cache copies on one node would all die together. cache.yaml uses pod anti-affinity on kubernetes.io/hostname: no two cache pods on the same node.",
+        goal: "Apply cache.yaml and wait until 3 cache pods run on 3 different nodes.",
+        hint: (c) => (dep(c, "default", "cache") ? "kubectl get pods -l app=cache -o wide" : "kubectl apply -f cache.yaml"),
+        check: (c) => settled(c, "default", "cache", 3) && new Set(podsOf(c, "default", "cache").map((p) => p.spec.nodeName)).size === 3,
+        learned: "Each cache pod has its own node. When there weren't enough nodes, Karpenter launched one per Pending pod. Required rules can leave pods Pending, so use preferred rules when 'nice to have' is enough. You've finished the course! 🎉",
+        quiz: { question: "What does pod anti-affinity on kubernetes.io/hostname do?", options: ["Keeps matching pods on different nodes", "Puts them on the same node", "Spreads them over namespaces"], answer: 0 },
+        files: { "cache.yaml": CACHE },
+        solve: ["kubectl apply -f cache.yaml", { waitFor: (c) => settled(c, "default", "cache", 3) }],
     },
 ];
 

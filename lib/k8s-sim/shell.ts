@@ -80,6 +80,8 @@ export const HELP: Line[] = [
     out("  Access:    kubectl create role|rolebinding ...   kubectl auth can-i list pods --as=jane -n dev"),
     out("  Nodes:     kubectl cordon|uncordon|drain <node> --ignore-daemonsets   eksctl get nodegroup"),
     out("             eksctl scale nodegroup --cluster=my-cluster --name=workers --nodes=3 [--nodes-min=1 --nodes-max=5]"),
+    out("  Placement: kubectl taint nodes <node> dedicated=batch:NoSchedule   (… dedicated=batch:NoSchedule- removes it)"),
+    out("             kubectl label node <node> dedicated=batch   nodeSelector / affinity / topologySpreadConstraints in YAML"),
     out("  Network:   kubectl get networkpolicies   (enforced once enableNetworkPolicy is on in the vpc-cni add-on)"),
     out("  Health:    readinessProbe / livenessProbe in YAML   kubectl create pdb web-pdb --selector=app=web --min-available=2"),
     out("  Budgets:   kubectl create quota team-quota --hard=pods=4,requests.cpu=2 -n team-a   (LimitRange via YAML)"),
@@ -114,7 +116,12 @@ function applyPipes(lines: Line[], pipes: string[][]): Line[] {
                 cur = [out(String(cur.filter((l) => l.text.includes(pat) !== inv).length))];
                 continue;
             }
-            const re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), ci ? "i" : "");
+            let re: RegExp;
+            try {
+                re = a.includes("-E") ? new RegExp(pattern, ci ? "i" : "") : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), ci ? "i" : "");
+            } catch {
+                return [err(`grep: invalid pattern: ${pattern}`)];
+            }
             cur = cur.filter((l) => re.test(l.text) !== invert);
         } else if (cmd === "wc") {
             cur = [out(String(cur.length))];

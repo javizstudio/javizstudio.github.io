@@ -12,6 +12,7 @@ import { karpenter, deleteNodeAndClaim } from "./karpenter";
 import { markSelectedNode, podVolumeProblem, volumeController, volumeFitsNode, volumesReady } from "./volumes";
 import { commandPlan, cronJobController, jobController, statefulSetController } from "./workloads";
 import { kubeletMinorOf, minor } from "./aws";
+import { hasTopologyRules, nodeAffinityOk, topologyFits } from "./topology";
 
 // ---------- shared helpers ----------
 export const podReady = (p: Obj) => !!p.status?.conditions?.some((c: any) => c.type === "Ready" && c.status === "True");
@@ -61,6 +62,8 @@ export function nodeUsage(c: Cluster, node: Obj) {
 /** Completed or failed pods (Jobs) stay listed but don't use their node any more. */
 export const podFinished = (p: Obj) => p.status?.phase === "Succeeded" || p.status?.phase === "Failed";
 
+const RESOURCE_REASONS = ["Too many pods", "Insufficient cpu", "Insufficient memory"];
+
 export const isDaemonPod = (p: Obj) => !!p.metadata.ownerReferences?.some((r) => r.kind === "DaemonSet");
 
 function tolerates(pod: Obj, taint: any): boolean {
@@ -84,6 +87,7 @@ export function podFitsNode(c: Cluster, pod: Obj, node: Obj, extra = { cpu: 0, m
     for (const [k, v] of Object.entries(pod.spec?.nodeSelector ?? {})) {
         if (node.metadata.labels?.[k] !== v) return "node(s) didn't match Pod's node affinity/selector";
     }
+    if (!nodeAffinityOk(pod, node)) return "node(s) didn't match Pod's node affinity/selector";
     const vol = volumeFitsNode(c, pod, node);
     if (vol) return vol;
     const u = nodeUsage(c, node);
@@ -162,6 +166,15 @@ function nodeLifecycle(c: Cluster) {
             setCond(n, "Ready", "True", "KubeletReady", "kubelet is posting ready status");
             c.event(n, "Normal", "NodeReady", `Node ${n.metadata.name} status is now: NodeReady`, "node-controller");
             c.changed = true;
+        }
+        // NoExecute taints evict pods that don't tolerate them, right away (PodDisruptionBudgets don't apply)
+        for (const t of (n.spec?.taints ?? []).filter((x: any) => x.effect === "NoExecute")) {
+            for (const p of podsOn(c, n)) {
+                if (!podActive(p) || tolerates(p, t)) continue;
+                c.event(p, "Normal", "TaintManagerEviction", `Marking for deletion Pod ${p.metadata.namespace}/${p.metadata.name}`, "taint-eviction-controller");
+                c.remove(p);
+                c.memo.noExecuteEvictions = (c.memo.noExecuteEvictions ?? 0) + 1;
+            }
         }
         if (n.status._evicting) {
             // keep evicting, like kubectl drain retrying every 5 seconds
@@ -504,8 +517,10 @@ function scheduler(c: Cluster) {
         }
         const reasons: Record<string, number> = {};
         let best: { n: Obj; score: number } | null = null;
+        // Topology domains are the nodes the pod may use at all (full nodes still count as a domain)
+        const candidates = hasTopologyRules(pod) ? nodes.filter((n) => { const w = podFitsNode(c, pod, n); return w === null || RESOURCE_REASONS.includes(w); }) : nodes;
         for (const n of nodes) {
-            const why = podFitsNode(c, pod, n);
+            const why = podFitsNode(c, pod, n) ?? (hasTopologyRules(pod) ? topologyFits(c, pod, n, candidates) : null);
             if (why) {
                 reasons[why] = (reasons[why] ?? 0) + 1;
                 continue;

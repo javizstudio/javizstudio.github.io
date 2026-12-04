@@ -19,6 +19,20 @@ import {
 } from "@/lib/k8s-sim";
 import { WORLDS, missions, rankFor, worldStart } from "../eks-captain/missions";
 import { clusterAt, prepareMission } from "../eks-captain/game";
+import { incidentCluster, pickIncidents, scoreFor, type Incident } from "../eks-captain/incidents";
+
+type IncidentRun = {
+    list: Incident[];
+    round: number;
+    startedAt: number;
+    hint: boolean;
+    /** Set once this round is resolved (or given up) */
+    endedAt?: number;
+    gaveUp?: boolean;
+    results: { id: string; alert: string; seconds: number; hint: boolean; points: number; gaveUp: boolean }[];
+    finished?: boolean;
+};
+const INCIDENT_ROUNDS = 5;
 
 type Phase = "play" | "quiz" | "done";
 type Tab = "cluster" | "files";
@@ -77,6 +91,10 @@ export default function EksCaptain() {
     const [saved, setSaved] = useState<Saved | null>(null);
     const [busy, setBusy] = useState(false);
     const [showOutline, setShowOutline] = useState(false);
+    const [incident, setIncident] = useState<IncidentRun | null>(null);
+    const [nowMs, setNowMs] = useState(0);
+    /** Incident mode was started from the "course finished" screen */
+    const [fromDone, setFromDone] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const termRef = useRef<HTMLDivElement>(null);
     const hlTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -104,6 +122,7 @@ export default function EksCaptain() {
 
     // ---------- the cluster keeps running between commands ----------
     const complete = (lastRes: ExecResult | undefined) => {
+        if (incident) return;
         if (phase !== "play" || !mission.check(c, lastRes)) return;
         setLines((l) => [...l, { kind: "info", text: `🎉 Mission complete! ${mission.learned}` }]);
         setStars((s) => s + (showHint ? 1 : 2));
@@ -115,6 +134,12 @@ export default function EksCaptain() {
         c.tick();
         setVersion(c.version);
         complete(last);
+        if (incident && !incident.endedAt && !incident.finished) {
+            const now = Date.now();
+            setNowMs(now);
+            const inc = incident.list[incident.round];
+            if (inc.fixed(c)) resolveIncident(now, false);
+        }
     });
 
     useEffect(() => {
@@ -151,7 +176,7 @@ export default function EksCaptain() {
     // ---------- commands ----------
     function submit(raw: string) {
         const cmd = raw.trim();
-        if (!cmd || phase !== "play") return;
+        if (!cmd || (!incident && phase !== "play")) return;
         const res = game.shell.exec(cmd);
         setHistory((h) => [...h, cmd]);
         setHistIdx(-1);
@@ -255,6 +280,63 @@ export default function EksCaptain() {
         }, 20);
     }
 
+    // ---------- incident mode ----------
+    function loadIncident(list: Incident[], round: number, results: IncidentRun["results"]) {
+        setBusy(true);
+        setTimeout(() => {
+            const inc = list[round];
+            const g = incidentCluster(inc);
+            const now = Date.now();
+            setGame(g);
+            setIncident({ list, round, startedAt: now, hint: false, results });
+            setNowMs(now);
+            setHistory([]);
+            setOpenFile(null);
+            setTab("cluster");
+            setLines([
+                { kind: "info", text: `🚨 Incident ${round + 1}/${list.length} · ${inc.severity}` },
+                { kind: "err", text: `📟 ${inc.alert}` },
+                { kind: "info", text: "You're on call. The app lives in namespace shop (already your current namespace). Find the cause and fix it. The timer is running." },
+            ]);
+            setBusy(false);
+            setTimeout(() => inputRef.current?.focus(), 0);
+        }, 20);
+    }
+
+    function startIncidents() {
+        setShowOutline(false);
+        if (phase === "done") {
+            setFromDone(true);
+            setPhase("play");
+        }
+        loadIncident(pickIncidents(INCIDENT_ROUNDS), 0, []);
+    }
+
+    function resolveIncident(now: number, gaveUp: boolean) {
+        if (!incident || incident.endedAt) return;
+        const inc = incident.list[incident.round];
+        const seconds = Math.round((now - incident.startedAt) / 1000);
+        const points = gaveUp ? 0 : scoreFor(seconds, incident.hint);
+        setIncident({ ...incident, endedAt: now, gaveUp, results: [...incident.results, { id: inc.id, alert: inc.alert, seconds, hint: incident.hint, points, gaveUp }] });
+        setLines((l) => [...l, { kind: "info", text: gaveUp ? `🏳 Cause: ${inc.cause}` : `✅ Resolved in ${fmtTime(seconds)} (+${points} points). ${inc.cause}` }]);
+    }
+
+    function nextIncident() {
+        if (!incident) return;
+        if (incident.round + 1 >= incident.list.length) setIncident({ ...incident, finished: true });
+        else loadIncident(incident.list, incident.round + 1, incident.results);
+    }
+
+    function leaveIncidents() {
+        setIncident(null);
+        if (fromDone) {
+            setFromDone(false);
+            setPhase("done");
+            return;
+        }
+        jumpTo(step, { step, stars, quizStars });
+    }
+
     function restart() {
         localStorage.removeItem(SAVE_KEY);
         jumpTo(0);
@@ -323,7 +405,10 @@ export default function EksCaptain() {
                         ))}
                     </div>
                     <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                        <button type="button" onClick={restart} className="btn-chunky btn-chunky-primary">
+                        <button type="button" onClick={startIncidents} className="btn-chunky btn-chunky-primary">
+                            🚨 Try incident mode
+                        </button>
+                        <button type="button" onClick={restart} className="btn-chunky btn-chunky-sunny">
                             🔄 Play again
                         </button>
                         <Link href="/playground" className="btn-chunky btn-chunky-sunny">
@@ -376,6 +461,21 @@ export default function EksCaptain() {
                 <button type="button" onClick={() => setShowOutline(true)} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
                     📚 Outline
                 </button>
+                {incident ? (
+                    <button type="button" disabled={busy} onClick={leaveIncidents} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
+                        ↩ Back to course
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={startIncidents}
+                        className="rounded-full border-2 border-[#dc2626] bg-[#fee2e2] px-3 py-1 text-sm font-semibold text-[#991b1b] hover:bg-[#fecaca]"
+                        title="5 random production incidents. No hints unless you pay for them."
+                    >
+                        🚨 Incident mode
+                    </button>
+                )}
                 <span className="text-base font-semibold" title="Your rank">
                     {rank.icon} {rank.title}
                 </span>
@@ -413,72 +513,85 @@ export default function EksCaptain() {
             <div className="grid flex-1 gap-4 lg:flex-none lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)] lg:h-[calc(100vh-9.5rem)] lg:min-h-[36rem]">
                 {/* LEFT: mission + terminal */}
                 <div className="flex min-h-0 flex-col gap-3 lg:overflow-hidden">
+                    {incident ? (
+                        <IncidentCard
+                            run={incident}
+                            nowMs={nowMs}
+                            busy={busy}
+                            onHint={() => setIncident({ ...incident, hint: true })}
+                            onGiveUp={() => resolveIncident(Date.now(), true)}
+                            onNext={nextIncident}
+                            onAgain={startIncidents}
+                            onLeave={leaveIncidents}
+                        />
+                    ) : (
                     <section className="card-pop shrink-0 p-4 lg:max-h-[45%] lg:overflow-y-auto" aria-live="polite">
-                        <div className="flex items-start gap-3">
-                            <span aria-hidden="true" className="text-3xl leading-none">{mission.icon}</span>
-                            <div className="min-w-0 flex-1">
-                                <p className="text-sm font-bold text-muted-foreground">
-                                    {WORLDS[mission.world].icon} World {mission.world + 1}: {WORLDS[mission.world].title} · Mission {step + 1}/{missions.length} · {mission.title}
-                                </p>
-                                <p className="text-base">{mission.story}</p>
-                                <p className="mt-2 font-semibold">🎯 {mission.goal}</p>
-                            </div>
-                        </div>
-
-                        {phase === "play" &&
-                            (showHint ? (
-                                isCommand(hintText) ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setInput(hintText);
-                                            inputRef.current?.focus();
-                                        }}
-                                        className="mt-3 w-full rounded-xl bg-background px-3 py-2 text-left font-mono text-sm break-all hover:bg-muted"
-                                        title="Tap to put this in the terminal"
-                                    >
-                                        💡 {hintText}
-                                    </button>
-                                ) : (
-                                    <p className="mt-3 rounded-xl bg-background px-3 py-2 text-sm">💡 {hintText}</p>
-                                )
-                            ) : (
-                                <button type="button" onClick={() => setShowHint(true)} className="mt-2 text-sm font-semibold text-primary hover:underline">
-                                    💡 Stuck? Show me the next step (1 ⭐ instead of 2)
-                                </button>
-                            ))}
-
-                        {phase === "quiz" && (
-                            <div className="mt-3 border-t-2 border-border pt-3">
-                                <p className="font-bold">🧠 {mission.quiz.question}</p>
-                                <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                                    {mission.quiz.options.map((o, i) => {
-                                        const right = picked !== null && i === mission.quiz.answer;
-                                        const wrong = picked === i && i !== mission.quiz.answer;
-                                        return (
-                                            <button
-                                                key={o}
-                                                type="button"
-                                                onClick={() => answer(i)}
-                                                disabled={picked !== null}
-                                                className={`rounded-xl border-2 px-3 py-2 text-left text-sm font-semibold transition-colors ${
-                                                    right ? "border-mint bg-mint/30" : wrong ? "border-coral bg-coral/25" : "border-border bg-card hover:bg-accent"
-                                                }`}
-                                            >
-                                                {right ? "✅ " : wrong ? "❌ " : ""}
-                                                {o}
-                                            </button>
-                                        );
-                                    })}
+                            <div className="flex items-start gap-3">
+                                <span aria-hidden="true" className="text-3xl leading-none">{mission.icon}</span>
+                                <div className="min-w-0 flex-1">
+                                    <p className="text-sm font-bold text-muted-foreground">
+                                        {WORLDS[mission.world].icon} World {mission.world + 1}: {WORLDS[mission.world].title} · Mission {step + 1}/{missions.length} · {mission.title}
+                                    </p>
+                                    <p className="text-base">{mission.story}</p>
+                                    <p className="mt-2 font-semibold">🎯 {mission.goal}</p>
                                 </div>
-                                {picked !== null && (
-                                    <button type="button" onClick={nextMission} className="btn-chunky btn-chunky-primary mt-3 w-full">
-                                        {step + 1 >= missions.length ? "🏁 Finish" : "Next mission →"}
-                                    </button>
-                                )}
                             </div>
-                        )}
-                    </section>
+    
+                            {phase === "play" &&
+                                (showHint ? (
+                                    isCommand(hintText) ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setInput(hintText);
+                                                inputRef.current?.focus();
+                                            }}
+                                            className="mt-3 w-full rounded-xl bg-background px-3 py-2 text-left font-mono text-sm break-all hover:bg-muted"
+                                            title="Tap to put this in the terminal"
+                                        >
+                                            💡 {hintText}
+                                        </button>
+                                    ) : (
+                                        <p className="mt-3 rounded-xl bg-background px-3 py-2 text-sm">💡 {hintText}</p>
+                                    )
+                                ) : (
+                                    <button type="button" onClick={() => setShowHint(true)} className="mt-2 text-sm font-semibold text-primary hover:underline">
+                                        💡 Stuck? Show me the next step (1 ⭐ instead of 2)
+                                    </button>
+                                ))}
+    
+                            {phase === "quiz" && (
+                                <div className="mt-3 border-t-2 border-border pt-3">
+                                    <p className="font-bold">🧠 {mission.quiz.question}</p>
+                                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                                        {mission.quiz.options.map((o, i) => {
+                                            const right = picked !== null && i === mission.quiz.answer;
+                                            const wrong = picked === i && i !== mission.quiz.answer;
+                                            return (
+                                                <button
+                                                    key={o}
+                                                    type="button"
+                                                    onClick={() => answer(i)}
+                                                    disabled={picked !== null}
+                                                    className={`rounded-xl border-2 px-3 py-2 text-left text-sm font-semibold transition-colors ${
+                                                        right ? "border-mint bg-mint/30" : wrong ? "border-coral bg-coral/25" : "border-border bg-card hover:bg-accent"
+                                                    }`}
+                                                >
+                                                    {right ? "✅ " : wrong ? "❌ " : ""}
+                                                    {o}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    {picked !== null && (
+                                        <button type="button" onClick={nextMission} className="btn-chunky btn-chunky-primary mt-3 w-full">
+                                            {step + 1 >= missions.length ? "🏁 Finish" : "Next mission →"}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </section>
+                    )}
 
                     <section aria-label="Terminal" className="flex min-h-80 flex-1 flex-col overflow-hidden rounded-3xl border-4 border-[#1e293b] bg-[#0f172a] text-[#e2e8f0] lg:min-h-0">
                         <div className="flex items-center gap-2 px-4 py-2 bg-[#1e293b]">
@@ -512,16 +625,16 @@ export default function EksCaptain() {
                                 value={input}
                                 onChange={(e) => setInput(e.target.value)}
                                 onKeyDown={onKeyDown}
-                                disabled={phase !== "play" || busy}
+                                disabled={(!incident && phase !== "play") || busy}
                                 autoFocus
                                 autoComplete="off"
                                 autoCapitalize="off"
                                 autoCorrect="off"
                                 spellCheck={false}
-                                placeholder={phase === "play" ? "type a command… (Tab completes names)" : "answer the quiz to continue"}
+                                placeholder={incident || phase === "play" ? "type a command… (Tab completes names)" : "answer the quiz to continue"}
                                 className="min-w-0 flex-1 bg-transparent font-mono text-base outline-none placeholder:text-[#64748b] disabled:opacity-50"
                             />
-                            <button type="button" onClick={() => submit(input)} disabled={phase !== "play"} className="rounded-full bg-[#4ade80] px-4 py-1.5 font-semibold text-[#0f172a] disabled:opacity-40">
+                            <button type="button" onClick={() => submit(input)} disabled={!incident && phase !== "play"} className="rounded-full bg-[#4ade80] px-4 py-1.5 font-semibold text-[#0f172a] disabled:opacity-40">
                                 Run
                             </button>
                         </div>
@@ -534,7 +647,7 @@ export default function EksCaptain() {
                                     key={cmd}
                                     type="button"
                                     onClick={() => submit(cmd)}
-                                    disabled={phase !== "play"}
+                                    disabled={!incident && phase !== "play"}
                                     className="rounded-full border border-[#334155] px-3 py-1 font-mono text-sm hover:bg-[#1e293b] disabled:opacity-40"
                                 >
                                     {cmd}
@@ -664,6 +777,95 @@ export default function EksCaptain() {
                 </div>
             </div>
         </div>
+    );
+}
+
+// ---------- Incident mode ----------
+const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+
+function IncidentCard({
+    run,
+    nowMs,
+    busy,
+    onHint,
+    onGiveUp,
+    onNext,
+    onAgain,
+    onLeave,
+}: {
+    run: IncidentRun;
+    nowMs: number;
+    busy: boolean;
+    onHint: () => void;
+    onGiveUp: () => void;
+    onNext: () => void;
+    onAgain: () => void;
+    onLeave: () => void;
+}) {
+    const total = run.results.reduce((n, r) => n + r.points, 0);
+    if (run.finished) {
+        return (
+            <section className="card-pop shrink-0 p-4 lg:max-h-[45%] lg:overflow-y-auto" aria-live="polite">
+                <h2 className="text-xl font-bold">🏁 Shift over: {total} points</h2>
+                <ol className="mt-2 space-y-1 text-sm">
+                    {run.results.map((r, i) => (
+                        <li key={r.id}>
+                            {r.gaveUp ? "🏳" : "✅"} {i + 1}. {r.alert.slice(0, 80)}
+                            {r.alert.length > 80 ? "…" : ""} · {fmtTime(r.seconds)}
+                            {r.hint ? " · hint" : ""} · <strong>{r.points}</strong>
+                        </li>
+                    ))}
+                </ol>
+                <div className="mt-3 flex gap-2">
+                    <button type="button" disabled={busy} onClick={onAgain} className="btn-chunky btn-chunky-primary !py-1.5">
+                        🚨 New shift
+                    </button>
+                    <button type="button" disabled={busy} onClick={onLeave} className="btn-chunky btn-chunky-sunny !py-1.5">
+                        ↩ Back to course
+                    </button>
+                </div>
+            </section>
+        );
+    }
+    const inc = run.list[run.round];
+    const seconds = Math.max(0, Math.round(((run.endedAt ?? nowMs) - run.startedAt) / 1000));
+    const last = run.results[run.results.length - 1];
+    return (
+        <section className="card-pop shrink-0 border-[#dc2626] p-4 lg:max-h-[45%] lg:overflow-y-auto" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold text-[#b91c1c]">
+                    🚨 Incident {run.round + 1}/{run.list.length} · {inc.severity}
+                </p>
+                <p className="font-mono text-sm font-bold">
+                    ⏱ {fmtTime(seconds)} · {total} pts
+                </p>
+            </div>
+            <p className="mt-2 rounded-xl bg-[#fee2e2] px-3 py-2 font-semibold text-[#7f1d1d]">📟 {inc.alert}</p>
+            {busy && <p className="mt-2 text-sm">Paging you… setting up the cluster.</p>}
+            {!run.endedAt ? (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                    {run.hint ? (
+                        <p className="w-full rounded-xl bg-background px-3 py-2 text-sm">💡 {inc.hint}</p>
+                    ) : (
+                        <button type="button" onClick={onHint} className="text-sm font-semibold text-primary hover:underline">
+                            💡 Hint (−30 points)
+                        </button>
+                    )}
+                    <button type="button" onClick={onGiveUp} className="text-sm font-semibold text-muted-foreground hover:underline">
+                        🏳 Give up and show the cause
+                    </button>
+                    <span className="text-xs text-muted-foreground">It&apos;s checked automatically once fixed.</span>
+                </div>
+            ) : (
+                <div className="mt-3">
+                    <p className="font-bold">{run.gaveUp ? "🏳 The cause" : `✅ Resolved in ${fmtTime(last?.seconds ?? seconds)} · +${last?.points ?? 0} points`}</p>
+                    <p className="mt-1 text-sm">{inc.cause}</p>
+                    <button type="button" onClick={onNext} className="btn-chunky btn-chunky-primary mt-3 w-full !py-1.5">
+                        {run.round + 1 >= run.list.length ? "🏁 See the results" : "Next incident →"}
+                    </button>
+                </div>
+            )}
+        </section>
     );
 }
 

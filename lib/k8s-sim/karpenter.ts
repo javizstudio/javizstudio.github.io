@@ -7,6 +7,7 @@ import { TICK_SECONDS } from "./cluster";
 import { parseCpu, parseMem, type Obj } from "./model";
 import { INSTANCE_TYPES, SPOT_DISCOUNT, allocatable, type InstanceType } from "./registry";
 import { requiredZone } from "./volumes";
+import { ZONE, ZONES, allowedValues, needsOwnNode, spreadZone, topologyFits } from "./topology";
 import { kubeletMinorOf, minor } from "./aws";
 import { isDaemonPod, nodeAlloc, nodeReady, nodeUsage, podFitsNode, podRequests, podsOn, setCond, startDraining } from "./controllers";
 
@@ -176,14 +177,18 @@ function provision(c: Cluster, pools: Obj[]) {
     const sorted = [...pending].sort((a, b) => podRequests(b).cpu - podRequests(a).cpu);
     // Pods that pass the same pool + selector rules are packed together
     const bins: { pool: Obj; sig: string; zone?: string; pods: Obj[]; cpu: number; mem: number }[] = [];
+    const plannedZones: Record<string, number> = {};
     for (const pod of sorted) {
         const pool = [...pools]
             .sort((a, b) => (b.spec.weight ?? 0) - (a.spec.weight ?? 0))
             .find((p) => c.get("EC2NodeClass", undefined, p.spec.template.spec.nodeClassRef.name) && podEligible(p, pod));
         if (!pool) continue;
-        // Pods whose EBS volume lives in one zone need a node in that zone
-        const zone = requiredZone(c, pod);
-        const sig = JSON.stringify(pod.spec.nodeSelector ?? {}) + (zone ?? "");
+        // The zone a new node must be in: the pod's EBS volume, its zone selector/affinity, or its zone spread
+        const allowed = allowedValues(pod, ZONE);
+        const zone = requiredZone(c, pod) ?? spreadZone(c, pod, plannedZones, allowed ?? ZONES) ?? allowed?.[0];
+        if (zone && spreadZone(c, pod, {}, allowed ?? ZONES) !== undefined) plannedZones[zone] = (plannedZones[zone] ?? 0) + 1;
+        // Anti-affinity against its own kind on hostname: one pod per new node
+        const sig = JSON.stringify(pod.spec.nodeSelector ?? {}) + JSON.stringify(pod.spec.affinity ?? {}) + (zone ?? "") + (needsOwnNode(pod) ? pod.metadata.uid : "");
         const req = podRequests(pod);
         const biggest = [...poolTypes(pool, pod.spec.nodeSelector)].sort((a, b) => b.vcpu - a.vcpu || b.memGiB - a.memGiB)[0];
         if (!biggest) continue;
@@ -275,7 +280,7 @@ function disrupt(c: Cluster, pools: Obj[]) {
             const fits = user.every((p) => {
                 for (const o of others) {
                     const e = extra.get(o.metadata.name) ?? { cpu: 0, memory: 0, pods: 0 };
-                    if (podFitsNode(c, p, o, e) === null) {
+                    if (podFitsNode(c, p, o, e) === null && topologyFits(c, p, o, others) === null) {
                         const r = podRequests(p);
                         extra.set(o.metadata.name, { cpu: e.cpu + r.cpu, memory: e.memory + r.memory, pods: e.pods + 1 });
                         return true;

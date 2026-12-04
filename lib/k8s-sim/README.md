@@ -23,6 +23,7 @@ It is a teaching model, not real Kubernetes, but it follows the real control loo
 | `podshell.ts` | Commands inside a pod for `kubectl exec`: `echo >`, `cat`, `ls`, `env`, `df`, `curl` |
 | `eksctl.ts` | Node groups, EKS add-ons, cluster and node group upgrades |
 | `aws.ts` | IAM profiles, EKS access entries and policies, Pod Identity, S3, versions and upgrade insights, the `aws` command |
+| `topology.ts` | Node affinity, topology spread constraints (with minDomains), pod anti-affinity |
 | `network.ts` | NetworkPolicy, enforced once the VPC CNI has `enableNetworkPolicy` on |
 
 ## Using it
@@ -52,3 +53,10 @@ with several random seeds and fails if any goal can't be reached.
 To teach something the engine doesn't model yet: add the kind to `KINDS` in `model.ts`, defaults and
 validation in `Cluster.admit`, a controller in `controllers.ts`, and a printer in `kubectl.ts`.
 New images go in `registry.ts`, new charts in `helm.ts`.
+
+## Incident mode
+
+`app/playground/eks-captain/incidents.ts` holds the incidents: a pager `alert` (symptoms only), `breakSteps`
+that break a working production setup (`SETUP`), a `fixed(cluster)` check, a paid `hint`, the `cause`
+shown afterwards, and `solve` steps. `npm run test:k8s` checks that every incident starts broken,
+stays broken on its own, and is fixed by its solve steps.
