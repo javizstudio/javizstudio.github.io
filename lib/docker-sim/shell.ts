@@ -17,6 +17,8 @@ export const HELP: Line[] = [
     out("  Control:   docker stop|start|restart|rm [-f] web   docker exec web ls /usr/share/nginx/html"),
     out("  Images:    docker pull nginx:1.27   docker images   docker image history nginx   docker rmi nginx   docker image prune -f"),
     out("  Build:     docker build -t myapp:1.0 .   (the Dockerfile and your code are in the Files tab)"),
+    out("             docker build --build-arg APP_VERSION=2.1 -t myapp:2.1 .   docker builder prune -f"),
+    out("             docker buildx build --platform linux/amd64,linux/arm64 -t IMAGE --push .   docker buildx imagetools inspect IMAGE"),
     out("  Data:      docker volume create|ls|rm   docker run -v notes-data:/data …   docker run -v ./site:/usr/share/nginx/html …"),
     out("  Disk:      docker system df   docker system prune -f"),
     out("  Network:   docker network create shopnet   docker run --network shopnet …   docker network inspect shopnet"),

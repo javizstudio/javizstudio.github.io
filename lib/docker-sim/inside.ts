@@ -67,6 +67,8 @@ function splitScript(s: string): string[] {
 }
 
 const binsOf = (h: DockerHost, c: Container) => [...(h.images.find((i) => i.id === c.imageId)?.bins ?? []), ...((c.fs["/.sim/installed"] ?? "").split(",").filter(Boolean))];
+/** Does the container have a shell at all? (distroless images don't) */
+export const hasShell = (h: DockerHost, c: Container) => binsOf(h, c).includes("sh");
 
 export function containerExec(h: DockerHost, c: Container, argv: string[], userFlag?: string): { lines: Line[]; code: number; extra: ExecExtra } {
     const extra: ExecExtra = { wrote: [] };
@@ -75,6 +77,10 @@ export function containerExec(h: DockerHost, c: Container, argv: string[], userF
     const bins = binsOf(h, c);
     const top = argv[0];
     if (!["sh", "bash", "/bin/sh", "/bin/bash", "ash"].includes(top) && !bins.includes(top) && !top.startsWith("/")) {
+        return { lines: [err(`OCI runtime exec failed: exec failed: unable to start container process: exec: "${top}": executable file not found in $PATH: unknown`)], code: 127, extra };
+    }
+    // Images without any shell (distroless, hello-world)
+    if (["sh", "/bin/sh", "ash"].includes(top) && !bins.includes("sh")) {
         return { lines: [err(`OCI runtime exec failed: exec failed: unable to start container process: exec: "${top}": executable file not found in $PATH: unknown`)], code: 127, extra };
     }
     if (["bash", "/bin/bash"].includes(top) && !bins.includes("bash")) {

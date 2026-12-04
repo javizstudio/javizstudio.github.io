@@ -13,7 +13,18 @@ export type Image = {
     created: number;
     /** Built locally with docker build (vs pulled) */
     built?: boolean;
+    /** CPU platforms the image has, e.g. ["linux/amd64", "linux/arm64"]. See platformsOf for the defaults. */
+    platforms?: string[];
 };
+
+/** This laptop is a Mac with an Apple chip */
+export const HOST_PLATFORM = "linux/arm64";
+/** Official images are multi-platform. Your own builds are only for the machine that built them, unless you ask for more. */
+export const platformsOf = (img: Image): string[] => img.platforms ?? (img.built ? [HOST_PLATFORM] : ["linux/amd64", HOST_PLATFORM]);
+/** The architecture docker inspect shows: the host's if the image has it */
+export const archOf = (img: Image): string => (platformsOf(img).includes(HOST_PLATFORM) ? HOST_PLATFORM : platformsOf(img)[0]).split("/")[1];
+/** Registries anyone can pull from without docker login */
+export const PUBLIC_REGISTRIES = ["gcr.io", "ghcr.io", "quay.io", "public.ecr.aws", "registry.k8s.io"];
 
 export type Mount = { type: "volume" | "bind"; source: string; target: string; readOnly: boolean };
 
@@ -86,6 +97,8 @@ export class DockerHost {
     logins: string[] = [];
     /** ECR repositories that exist */
     ecrRepos: string[] = [];
+    /** BuildKit cache mounts (RUN --mount=type=cache,target=…): target → what's stored there, kept between builds */
+    cacheMounts: Record<string, string[]> = {};
     version = 0;
     rng: () => number;
     private ipCounter: Record<string, number> = {};
@@ -141,7 +154,7 @@ export class DockerHost {
     pull(ref: string): { image?: Image; lines: string[]; error?: string } {
         const { repo, tag } = splitRef(ref);
         const host = registryHost(ref);
-        if (host !== "docker.io") {
+        if (host !== "docker.io" && !PUBLIC_REGISTRIES.includes(host)) {
             // A private registry such as Amazon ECR
             const full = `${repo}:${tag}`;
             const path = repo.slice(host.length + 1);
@@ -166,20 +179,22 @@ export class DockerHost {
         }
         const full = `${repo}:${tag}`;
         const have = new Set(this.images.flatMap((i) => i.layers.map((l) => l.id)));
-        const lines = [`${tag}: Pulling from ${repo.includes("/") ? repo : "library/" + repo}`];
+        const from = host !== "docker.io" ? repo.slice(host.length + 1) : repo.includes("/") ? repo : "library/" + repo;
+        const fullName = host !== "docker.io" ? full : `docker.io/${repo.includes("/") ? "" : "library/"}${full}`;
+        const lines = [`${tag}: Pulling from ${from}`];
         for (const l of found.base.layers) lines.push(`${l.id}: ${have.has(l.id) ? "Already exists" : "Pull complete"}`);
         // Same content under another tag = same image id
         let img = this.images.find((i) => i.layers.length === found.base.layers.length && i.layers.every((l, k) => l.id === found.base.layers[k].id) && !i.built);
         const digest = this.hex(64);
         if (img) {
-            if (img.tags.includes(full)) return { image: img, lines: [`${tag}: Pulling from ${repo.includes("/") ? repo : "library/" + repo}`, `Digest: sha256:${digest}`, `Status: Image is up to date for ${full}`, `docker.io/library/${full}`] };
+            if (img.tags.includes(full)) return { image: img, lines: [`${tag}: Pulling from ${from}`, `Digest: sha256:${digest}`, `Status: Image is up to date for ${full}`, fullName] };
             img.tags.push(full);
         } else {
             img = { id: this.hex(64), tags: [full], layers: found.base.layers.map((l) => ({ ...l })), config: JSON.parse(JSON.stringify(found.base.config)), bins: found.base.bins, created: this.now - found.base.ageDays * 86400 };
             this.images.push(img);
         }
         this.touch();
-        lines.push(`Digest: sha256:${digest}`, `Status: Downloaded newer image for ${full}`, `docker.io/library/${full}`);
+        lines.push(`Digest: sha256:${digest}`, `Status: Downloaded newer image for ${full}`, fullName);
         return { image: img, lines };
     }
 
@@ -467,7 +482,7 @@ This message shows that your installation appears to be working correctly.
 To generate this message, Docker took the following steps:
  1. The Docker client contacted the Docker daemon.
  2. The Docker daemon pulled the "hello-world" image from the Docker Hub.
-    (amd64)
+    (arm64v8)
  3. The Docker daemon created a new container from that image which runs the
     executable that produces the output you are currently reading.
  4. The Docker daemon streamed that output to the Docker client, which sent it
@@ -523,7 +538,8 @@ export function runProgram(h: DockerHost, c: Container): Program {
             h.log(c, "LOG:  database system is ready to accept connections");
             return { kind: "server", app: "postgres", port: 5432, memMi: 40, readyAfter: 2 * TICK_SECONDS };
         }
-        case "node": {
+        case "node":
+        case "/nodejs/bin/node": {
             if (!args.length) return { kind: "exit", code: 0, output: [], after: TICK_SECONDS };
             return nodeApp(h, c, args[0]);
         }
@@ -654,7 +670,9 @@ function nodeApp(h: DockerHost, c: Container, fileArg: string): Program {
         }
     }
     const port = Number(/listen\(\s*(\d+)/.exec(code)?.[1] ?? 3000);
-    const message = /res\.send\(\s*["'`](.+?)["'`]\s*\)/.exec(code)?.[1];
+    // Template strings can read the container's environment: `v${process.env.APP_VERSION}`
+    const env = h.envOf(c);
+    const message = /res\.send\(\s*["'`](.+?)["'`]\s*\)/.exec(code)?.[1]?.replace(/\$\{process\.env\.(\w+)\}/g, (_, k: string) => env[k] ?? "undefined");
     const mem = Number(/memoryMiB\s*=\s*(\d+)/.exec(code)?.[1] ?? 55);
     h.log(c, `Server listening on port ${port}`);
     return { kind: "server", app: "node", port, message, memMi: mem, readyAfter: 0 };

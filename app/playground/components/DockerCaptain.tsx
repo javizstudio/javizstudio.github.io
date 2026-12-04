@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { DockerHost, DockerShell, HELP, fmtSize, statusOf, type Container, type ExecResult } from "@/lib/docker-sim";
+import { DockerHost, DockerShell, HELP, fmtSize, platformsOf, statusOf, type Container, type ExecResult, type Image } from "@/lib/docker-sim";
 import { WORLDS, missions, rankFor, worldStart } from "../docker-captain/missions";
 import { hostAt, prepareMission } from "../docker-captain/game";
 import { incidentHost, pickIncidents, scoreFor, type Incident } from "../docker-captain/incidents";
@@ -451,6 +451,8 @@ export default function DockerCaptain() {
 
 // ---------- the laptop picture ----------
 const LAYER_COLORS = ["#93c5fd", "#86efac", "#fcd34d", "#f9a8d4", "#c4b5fd", "#fdba74", "#67e8f9", "#bef264", "#fda4af", "#a5b4fc"];
+/** "arm64" or "amd64+arm64" */
+const cpuLabel = (img: Image) => platformsOf(img).map((p) => p.split("/")[1]).join("+");
 const colorFor = (id: string) => LAYER_COLORS[parseInt(id.slice(0, 6), 16) % LAYER_COLORS.length] ?? "#e5e7eb";
 
 function stateStyle(c: Container): { label: string; cls: string } {
@@ -559,6 +561,11 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                                             ))}
                                     </span>
                                 </span>
+                                {img.built && (
+                                    <span className="shrink-0 rounded bg-white/15 px-1 font-mono text-[10px]" title="CPU platforms this image can run on natively">
+                                        {cpuLabel(img)}
+                                    </span>
+                                )}
                                 <span className="w-14 shrink-0 text-right font-mono">{fmtSize(size)}</span>
                             </div>
                         );
@@ -593,9 +600,9 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                 <div className="mt-3 text-xs">
                     <p className="text-sm font-bold opacity-90">☁️ Amazon ECR (111122223333, us-east-1)</p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {Object.keys(h.registry).map((ref) => (
-                            <span key={ref} className="rounded-xl bg-white/15 px-2.5 py-1 font-mono">
-                                {ref.split("/").slice(1).join("/")}
+                        {Object.entries(h.registry).map(([ref, img]) => (
+                            <span key={ref} className="rounded-xl bg-white/15 px-2.5 py-1 font-mono" title="CPU platforms in this image">
+                                {ref.split("/").slice(1).join("/")} · {cpuLabel(img)}
                             </span>
                         ))}
                     </div>

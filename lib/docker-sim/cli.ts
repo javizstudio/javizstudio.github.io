@@ -3,10 +3,11 @@
 
 import { build } from "./build";
 import { DockerHost, TICK_SECONDS, type Container, type Image, type Mount } from "./engine";
-import { containerExec } from "./inside";
+import { containerExec, hasShell } from "./inside";
 import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
-import { ECR_HOST, registryHost } from "./engine";
+import { ECR_HOST, HOST_PLATFORM, PUBLIC_REGISTRIES, archOf, platformsOf, registryHost } from "./engine";
+import { findBase } from "./images";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 export type Out = { lines: Line[]; ok: boolean; verb: string; extra: Record<string, any> };
@@ -111,7 +112,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             volume: { ls: "volume-ls", list: "volume-ls", create: "volume-create", rm: "volume-rm", remove: "volume-rm", inspect: "volume-inspect", prune: "volume-prune" },
             network: { ls: "network-ls", list: "network-ls", create: "network-create", rm: "network-rm", inspect: "network-inspect", connect: "network-connect", disconnect: "network-disconnect" },
             system: { df: "system-df", prune: "system-prune", info: "info" },
-            buildx: { build: "build" },
+            buildx: { build: "build", imagetools: "imagetools" },
             builder: { prune: "builder-prune", build: "build" },
         };
         sub = map[group][verb] ?? `${group}-${verb}`;
@@ -238,6 +239,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 const n = Object.keys(h.buildCache).length;
                 reclaimed += Object.values(h.buildCache).reduce((s, l) => s + l.size, 0);
                 h.buildCache = {};
+                h.cacheMounts = {};
                 if (n) lines.push(out(`Deleted build cache objects: ${n}`));
             }
             lines.push(out(""), out(`Total reclaimed space: ${fmtSize(reclaimed)}`));
@@ -249,8 +251,80 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             const a = parse(rest, ["tag", "file", "build-arg", "target", "platform", "progress"], false, { t: "tag", f: "file" });
             const ctxDir = a.pos[0];
             if (!ctxDir) return fail('ERROR: "docker buildx build" requires exactly 1 argument.\nSee \'docker buildx build --help\'.\n\nUsage:  docker buildx build [OPTIONS] PATH | URL | -\n(use "." for the current folder)');
-            const r = build(h, { tag: last(a, "tag"), file: last(a, "file"), contextDir: ctxDir, noCache: has(a, "no-cache") });
-            return { ...res, ok: r.ok, lines: r.lines.map((l) => (l.startsWith("ERROR") ? err(l) : out(l))), extra: { build: { ok: r.ok, cached: r.cachedSteps, ran: r.ranSteps, context: r.contextBytes, tag: last(a, "tag"), size: r.image ? h.imageSize(r.image) : 0 } } };
+            const buildArgs: Record<string, string> = {};
+            for (const kv of a.flags["build-arg"] ?? []) {
+                const eq = kv.indexOf("=");
+                if (eq > 0) buildArgs[kv.slice(0, eq)] = kv.slice(eq + 1);
+            }
+            const platforms = (last(a, "platform") ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+            const bad = platforms.find((p) => !["linux/amd64", "linux/arm64"].includes(p));
+            if (bad) return fail(`ERROR: failed to solve: ${bad}: this practice builder supports linux/amd64 and linux/arm64`);
+            const tag = last(a, "tag");
+            const push = has(a, "push") || last(a, "output")?.includes("push=true");
+            const base = { tag, file: last(a, "file"), contextDir: ctxDir, noCache: has(a, "no-cache"), buildArgs };
+            if (platforms.length <= 1 && !push) {
+                const r = build(h, { ...base, platform: platforms[0] });
+                return { ...res, ok: r.ok, lines: r.lines.map((l) => (l.startsWith("ERROR") ? err(l) : out(l))), extra: { build: { ok: r.ok, cached: r.cachedSteps, ran: r.ranSteps, context: r.contextBytes, tag, size: r.image ? h.imageSize(r.image) : 0, platforms: platforms.length ? platforms : [HOST_PLATFORM] } } };
+            }
+            // Multi-platform (or --push): one build per platform, then one image index that lists them all
+            const plats = platforms.length ? platforms : [HOST_PLATFORM];
+            const main = plats.includes(HOST_PLATFORM) ? HOST_PLATFORM : plats[0];
+            const results = [];
+            for (const p of [main, ...plats.filter((x) => x !== main)]) {
+                const r = build(h, { ...base, tag: p === main ? tag : undefined, platform: p, showPlatform: plats.length > 1 });
+                if (!r.ok) return { ...res, ok: false, lines: r.lines.map((l) => (l.startsWith("ERROR") ? err(l) : out(l))) };
+                // The other platforms' images only live inside the index
+                if (p !== main) h.images = h.images.filter((i) => i !== r.image || i.tags.length > 0);
+                results.push(r);
+            }
+            const image = results[0].image!;
+            image.platforms = plats;
+            const total = results.reduce((s, r) => s + (r.seconds ?? 0), 0);
+            const steps = results.flatMap((r) => r.steps ?? []).sort((x, y) => (x.replace(/^ => (CACHED )?\[/, "").replace(/^linux\/\w+ /, "") < y.replace(/^ => (CACHED )?\[/, "").replace(/^linux\/\w+ /, "") ? -1 : 1));
+            const headLines = results[0].lines.filter((l) => l.startsWith(" => [internal]") || l.startsWith(" => => transferring"));
+            const outLines = [`[+] Building ${total.toFixed(1)}s FINISHED`.padEnd(64) + "docker:desktop-linux", ...headLines, ...steps, " => exporting to image", " => => exporting layers", ...plats.map((p) => ` => => exporting manifest sha256:${h.hex(64)} for ${p}`), ` => => exporting manifest list sha256:${image.id}`];
+            if (plats.some((p) => p !== HOST_PLATFORM)) outLines.push(" (the linux/amd64 steps ran under QEMU emulation on this arm64 Mac, which is why they took longer)");
+            let pushed: string | undefined;
+            if (push) {
+                if (!tag) return fail("ERROR: failed to solve: tag is needed when pushing to registry");
+                const full = tag.includes(":") && tag.lastIndexOf(":") > tag.lastIndexOf("/") ? tag : `${tag}:latest`;
+                const host = registryHost(full);
+                const repo = full.slice(0, full.lastIndexOf(":"));
+                if (host === "docker.io") return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: push access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed`)] };
+                if (!h.logins.includes(host)) return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://${host}/v2/: 401 Unauthorized`)] };
+                const name = repo.slice(host.length + 1);
+                if (!h.ecrRepos.includes(name)) return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: name unknown: The repository with name '${name}' does not exist in the registry with id '111122223333'`)] };
+                h.registry[full] = { ...image, tags: [full], platforms: plats };
+                outLines.push(" => => pushing layers", ` => => pushing manifest for ${full}`);
+                pushed = full;
+            }
+            h.memo.lastBuild = { ...h.memo.lastBuild, tag, platforms: plats, pushed };
+            h.touch();
+            return { ...res, lines: outLines.map(out), extra: { build: { ok: true, tag, size: h.imageSize(image), platforms: plats, pushed } } };
+        }
+
+        case "imagetools": {
+            const [verb, ref] = rest.filter((x) => !x.startsWith("-"));
+            if (verb !== "inspect" || !ref) return fail("Usage:  docker buildx imagetools inspect [OPTIONS] NAME");
+            const full = ref.includes(":") && ref.lastIndexOf(":") > ref.lastIndexOf("/") ? ref : `${ref}:latest`;
+            const host = registryHost(full);
+            let plats: string[] | undefined;
+            if (host === "docker.io" || PUBLIC_REGISTRIES.includes(host)) plats = findBase(full) ? ["linux/amd64", "linux/arm64"] : undefined;
+            else {
+                if (!h.logins.includes(host)) return fail(`ERROR: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://${host}/v2/: 401 Unauthorized`);
+                const remote = h.registry[full];
+                plats = remote ? platformsOf(remote) : undefined;
+            }
+            if (!plats) return fail(`ERROR: ${full}: not found`);
+            const name = host === "docker.io" ? `docker.io/${full.includes("/") ? "" : "library/"}${full}` : full;
+            const digest = (s: string) => `sha256:${(s + h.hex(64)).slice(0, 64)}`;
+            const lines2 = [`Name:      ${name}`];
+            if (plats.length === 1) lines2.push("MediaType: application/vnd.oci.image.manifest.v1+json", `Digest:    ${digest("")}`, "", `(a single image, not an index: it only runs natively on ${plats[0]})`);
+            else {
+                lines2.push("MediaType: application/vnd.oci.image.index.v1+json", `Digest:    ${digest("")}`, "", "Manifests:");
+                for (const p of plats) lines2.push(`  Name:        ${name}@${digest("")}`, "  MediaType:   application/vnd.oci.image.manifest.v1+json", `  Platform:    ${p}`, "");
+            }
+            return { ...res, lines: lines2.map((l) => (l.startsWith("(") ? info(l) : out(l))), extra: { imagetools: { ref: full, platforms: plats } } };
         }
 
         case "run":
@@ -281,6 +355,14 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 lines.push(out(`Unable to find image '${ref.includes(":") ? ref : ref + ":latest"}' locally`), ...p.lines.map(out));
                 img = p.image;
             }
+            // CPU platform: --platform must be in the image; without it, a foreign image runs under emulation
+            const wanted = last(a, "platform");
+            const plats = platformsOf(img);
+            if (wanted && !plats.includes(wanted)) {
+                h.memo.platformMismatch = { ref, wanted, have: plats };
+                return fail(`docker: Error response from daemon: image with reference ${ref} was found but its platform (${plats.join(", ")}) does not match the specified platform (${wanted}).\n\nRun 'docker run --help' for more information`, { platformMismatch: { ref, wanted, have: plats } });
+            }
+            if (!wanted && !plats.includes(HOST_PLATFORM)) lines.push(err(`WARNING: The requested image's platform (${plats[0]}) does not match the detected host platform (linux/arm64/v8) and no specific platform was requested`));
             // Volumes and bind mounts
             const mounts: Mount[] = [];
             for (const v of a.flags.volume ?? []) {
@@ -495,7 +577,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             if (c.state === "paused") return fail(`Error response from daemon: container ${c.id} is paused, unpause the container before exec`);
             if (c.state !== "running") return fail(`Error response from daemon: container ${c.id} is not running`);
             const argv = a.rest;
-            if (["sh", "bash", "/bin/sh", "/bin/bash", "ash"].includes(argv[0]) && argv.length === 1) {
+            if (["sh", "bash", "/bin/sh", "/bin/bash", "ash"].includes(argv[0]) && argv.length === 1 && hasShell(h, c)) {
                 return { ...res, ok: false, lines: [info(`Interactive shells aren't available in this practice terminal. Run one command at a time, e.g.: docker exec ${c.name} ls /, or docker exec ${c.name} sh -c "echo hi > /tmp/a.txt"`)] };
             }
             const r = containerExec(h, c, argv, last(a, "user"));
@@ -785,6 +867,8 @@ function inspectImage(h: DockerHost, img: Image) {
         Id: `sha256:${img.id}`,
         RepoTags: img.tags,
         Created: new Date(Date.UTC(2025, 0, 6) + img.created * 1000).toISOString(),
+        Architecture: archOf(img),
+        Os: "linux",
         Config: { User: img.config.User ?? "", ExposedPorts: Object.fromEntries(img.config.ExposedPorts.map((p) => [`${p}/tcp`, {}])), Env: img.config.Env, Cmd: img.config.Cmd ?? null, Entrypoint: img.config.Entrypoint ?? null, WorkingDir: img.config.WorkingDir },
         Size: h.imageSize(img),
         RootFS: { Type: "layers", Layers: img.layers.filter((l) => l.size > 0).map((l) => `sha256:${l.id}`) },
@@ -808,7 +892,10 @@ function vulnsOf(img: Image) {
     const fullNode = ids.has("d6a1d0d4b5c2");
     const debian = ids.has("a2318d6c47ec");
     const alpine = ids.has("43c4264eed91");
-    const base = fullNode
+    const distroless = ids.has("d1570a5e0b17");
+    const base = distroless
+        ? { name: "distroless/nodejs20-debian12", C: 0, H: 0, M: 1, L: 5, better: undefined as string | undefined }
+        : fullNode
         ? { name: "node:20", C: 2, H: 14, M: 38, L: 121, better: "node:20-alpine" }
         : debian
           ? { name: "debian:12-slim", C: 0, H: 4, M: 17, L: 62, better: "alpine-based tag" }

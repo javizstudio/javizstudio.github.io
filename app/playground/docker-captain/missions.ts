@@ -1,6 +1,6 @@
 // Missions for Docker Captain. They run on the offline engine in lib/docker-sim.
 
-import type { DockerHost, ExecResult } from "@/lib/docker-sim";
+import { platformsOf, type DockerHost, type ExecResult } from "@/lib/docker-sim";
 import type { SimMission, SimWorld } from "../components/sim";
 
 export const WORLDS: readonly SimWorld[] = [
@@ -12,6 +12,7 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🎼", title: "Compose", summary: "compose.yaml, up/ps/logs/down, startup races, health checks and depends_on, data that survives down, building with compose." },
     { icon: "🩺", title: "Debug & ops", summary: "Exit codes, restart policies and crash loops, OOMKilled and memory limits, health checks, finding a memory leak with docker stats." },
     { icon: "🚢", title: "Ship it", summary: "Tagging for Amazon ECR, logging in, pushing layers, scanning for vulnerabilities, and running the image from the registry." },
+    { icon: "🧱", title: "Better builds", summary: "Build arguments vs environment variables, cache mounts, CPU architectures (arm64 vs amd64), multi-platform images with buildx, distroless images." },
 ];
 
 export const RANKS = [
@@ -22,6 +23,7 @@ export const RANKS = [
     { from: 20, icon: "⚓", title: "Docker Captain" },
     { from: 30, icon: "🎼", title: "Conductor" },
     { from: 38, icon: "🚢", title: "Harbor Master" },
+    { from: 45, icon: "🧱", title: "Build Engineer" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -51,6 +53,10 @@ const isRunning = (h: DockerHost, name: string) => ct(h, name)?.state === "runni
 const http = (r?: ExecResult) => r?.extra?.http as { status: number; port?: number; container?: string; reset?: boolean; body?: string } | undefined;
 const curlOk = (r: ExecResult | undefined, container: string) => r?.tool === "curl" && http(r)?.status === 200 && http(r)?.container === container;
 const execOf = (r?: ExecResult) => (r?.verb === "exec" ? r.extra : undefined) as { container?: string; containerId?: string; read?: string; readOk?: boolean; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string } } | undefined;
+const platformsOfRemote = (h: DockerHost, ref: string) => {
+    const img = h.registry[ref];
+    return img ? platformsOf(img) : [];
+};
 const nextToRemove = (h: DockerHost, names: string[]) => names.map((n) => ct(h, n)).find(Boolean);
 const PG = "docker run -d --name db -e POSTGRES_PASSWORD=secret postgres:16";
 const PG_VOL = "docker run -d --name db -e POSTGRES_PASSWORD=secret -v pgdata:/var/lib/postgresql/data postgres:16";
@@ -168,6 +174,68 @@ const HOMEPAGE = `<h1>My homepage</h1>
 `;
 
 const NODE_MODULES = 182 * 1024 * 1024;
+
+const DOCKERFILE_ARG = `FROM node:20-alpine
+WORKDIR /app
+COPY package.json .
+RUN npm install
+COPY . .
+# A build-time variable, set with --build-arg (default: dev).
+# Declare it late: a new value rebuilds every RUN after this line.
+ARG APP_VERSION=dev
+# Copy it into an environment variable so the running app can read it
+ENV APP_VERSION=$APP_VERSION
+RUN addgroup -S app && adduser -S app -G app
+USER app
+EXPOSE 3000
+CMD ["node", "server.js"]
+`;
+
+const SERVER_JS_VERSION = `const express = require("express");
+const app = express();
+
+// The version comes from the environment (ENV in the Dockerfile)
+app.get("/", (req, res) => res.send(\`Hello from Captain's app v\${process.env.APP_VERSION}\`));
+
+app.listen(3000);
+`;
+
+const PACKAGE_JSON_BIG = `{
+  "name": "captain-app",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "pg": "^8.13.0",
+    "dayjs": "^1.11.13",
+    "zod": "^3.23.8",
+    "pino": "^9.5.0"
+  }
+}
+`;
+
+const DOCKERFILE_SLIM = `# Stage 1: install only the production packages
+FROM node:20-alpine AS build
+WORKDIR /app
+COPY package.json .
+RUN npm install --omit=dev
+COPY server.js .
+
+# Stage 2: distroless has Node.js, but no shell and no package manager.
+# (The :nonroot tag also runs as a normal user.)
+FROM gcr.io/distroless/nodejs20-debian12
+WORKDIR /app
+COPY --from=build /app /app
+ENV APP_VERSION=slim
+EXPOSE 3000
+# The image's ENTRYPOINT is already node, so CMD is just the script
+CMD ["server.js"]
+`;
+
+const CACHE_RUN = "RUN --mount=type=cache,target=/root/.npm npm install";
+const ECR_MULTI = `${ECR}/myapp:2.3`;
 
 const COMPOSE_WEB = `# One service: nginx, published on laptop port 8088.
 services:
@@ -1020,9 +1088,117 @@ export const missions: Mission[] = [
             return "curl localhost:3010";
         },
         check: (h, r) => h.memo.registryPull === ECR_IMAGE && curlOk(r, "prod"),
-        learned: `Docker pulled the image from ECR and ran it. That same name is what goes into Kubernetes: kubectl create deployment myapp --image=${ECR_IMAGE}. That's EKS Captain's world. You're a Container Hero! 🎉`,
+        learned: `Docker pulled the image from ECR and ran it. That same name is what goes into Kubernetes: kubectl create deployment myapp --image=${ECR_IMAGE}. That's EKS Captain's world.`,
         quiz: { question: "How does a server get your image?", options: ["It pulls it from the registry", "From your laptop", "It builds it from Git every time"], answer: 0 },
         solve: [`docker rmi myapp:1.4 ${ECR_IMAGE}`, `docker run -d --name prod -p 3010:3000 ${ECR_IMAGE}`, "curl localhost:3010"],
+    },
+
+    // ================= World 9: Better builds =================
+    {
+        id: "buildarg",
+        world: 8,
+        icon: "🔖",
+        title: "Build arguments",
+        story:
+            "CI gives every build a version number. ARG declares a variable that exists only while building, and --build-arg sets it. The Dockerfile (in Files) copies it into ENV so the running app can show it. server.js now prints process.env.APP_VERSION.",
+        goal: "Build myapp:2.1 with --build-arg APP_VERSION=2.1, run it as v21 on port 3011, and curl it.",
+        setup: (h) => {
+            h.writeFile("Dockerfile", DOCKERFILE_ARG);
+            h.writeFile("server.js", SERVER_JS_VERSION);
+        },
+        hint: (h) => {
+            const img = h.imageByRef("myapp:2.1");
+            if (!img || !img.config.Env.includes("APP_VERSION=2.1")) return "docker build --build-arg APP_VERSION=2.1 -t myapp:2.1 .";
+            if (!ct(h, "v21")) return "docker run -d --name v21 -p 3011:3000 myapp:2.1";
+            return "curl localhost:3011";
+        },
+        check: (_h, r) => curlOk(r, "v21") && (http(r)?.body ?? "").includes("v2.1"),
+        learned:
+            "The ARG only lived during the build; the ENV line baked its value into the image (docker inspect shows APP_VERSION=2.1 in Config.Env). Never pass secrets as build args: they end up in the image's history.",
+        quiz: { question: "Which one is still there when the container runs?", options: ["ENV", "ARG", "Both"], answer: 0 },
+        solve: ["docker build --build-arg APP_VERSION=2.1 -t myapp:2.1 .", "docker run -d --name v21 -p 3011:3000 myapp:2.1", "curl localhost:3011"],
+    },
+    {
+        id: "cachemount",
+        world: 8,
+        icon: "📥",
+        title: "Keep the downloads",
+        story:
+            "The app now uses 5 npm packages. Any change to package.json, even the version number, re-runs npm install, and every package is downloaded again: the layer cache is all or nothing. A cache mount keeps npm's download folder (/root/.npm) between builds, outside the image.",
+        goal: "Add a cache mount to npm install and build myapp:2.2. Then change the version in package.json and build myapp:2.3: npm should reuse its downloads.",
+        setup: (h) => h.writeFile("package.json", PACKAGE_JSON_BIG),
+        hint: (h) => {
+            if (!/--mount=type=cache/.test(h.files.Dockerfile ?? "")) return `Change the line RUN npm install to ${CACHE_RUN} (or use the button below), Save. Then: docker build -t myapp:2.2 .`;
+            if (!h.cacheMounts["/root/.npm"]?.length) return "docker build -t myapp:2.2 .";
+            return 'Change "version" in package.json (e.g. "1.0.0" → "1.0.1"), Save, then: docker build -t myapp:2.3 .';
+        },
+        fix: { label: "✏️ Add the cache mount for me", file: "Dockerfile", apply: (h) => h.writeFile("Dockerfile", (h.files.Dockerfile ?? DOCKERFILE_ARG).replace(/^RUN npm install$/m, CACHE_RUN)) },
+        check: (h, r) => r?.verb === "build" && (h.memo.lastBuild?.npmFromCache ?? 0) >= 3,
+        learned:
+            "npm install ran again, but its 5 packages came from the cache mount: compare the seconds of the two builds. The cache isn't part of the image, so the image doesn't grow. pip, apt, Go and Maven have cache folders too. docker builder prune empties them.",
+        quiz: { question: "Where does a cache mount's content end up?", options: ["In BuildKit's cache on the build machine, not in the image", "In a new image layer", "In the registry"], answer: 0 },
+        solve: [
+            (h) => void h.writeFile("Dockerfile", (h.files.Dockerfile ?? DOCKERFILE_ARG).replace(/^RUN npm install$/m, CACHE_RUN)),
+            "docker build -t myapp:2.2 .",
+            (h) => void h.writeFile("package.json", (h.files["package.json"] ?? PACKAGE_JSON_BIG).replace('"version": "1.0.0"', '"version": "1.0.1"')),
+            "docker build -t myapp:2.3 .",
+        ],
+    },
+    {
+        id: "arch",
+        world: 8,
+        icon: "🖥",
+        title: "It works on my Mac",
+        story: `Ops ran ${ECR_IMAGE} (the image you pushed in World 8) on an amd64 server. It died at once: "exec /usr/local/bin/docker-entrypoint.sh: exec format error". Your Mac has an Apple chip (arm64), and an image is built for the CPU of the machine that builds it.`,
+        goal: "Reproduce it with docker run --platform linux/amd64, then show the image's architecture with docker inspect.",
+        hint: (h) => (h.memo.platformMismatch ? `docker inspect -f '{{.Architecture}}' ${ECR_IMAGE}` : `docker run --rm --platform linux/amd64 ${ECR_IMAGE}`),
+        check: (h, r) => !!h.memo.platformMismatch && inspectOut(r) === "arm64",
+        learned:
+            "arm64 only. Most servers are amd64 (x86_64), and so is Fargate unless you choose otherwise. AWS Graviton instances are arm64. The fix: build for the platform you deploy to, or for both.",
+        quiz: { question: "You build an image on a Mac with an Apple chip. By default it runs natively on…", options: ["arm64 machines", "Every CPU", "Only amd64 servers"], answer: 0 },
+        solve: [`docker run --rm --platform linux/amd64 ${ECR_IMAGE}`, `docker inspect -f '{{.Architecture}}' ${ECR_IMAGE}`],
+    },
+    {
+        id: "multiarch",
+        world: 8,
+        icon: "🧬",
+        title: "One image, two CPUs",
+        story:
+            "docker buildx can build for several platforms at once and push them under one name. The registry stores an index that points to one image per platform, and every server pulls the one that matches its CPU.",
+        goal: `Build for linux/amd64 and linux/arm64 and push it as ${ECR_MULTI}, then look at it with docker buildx imagetools inspect.`,
+        hint: (h) => (platformsOfRemote(h, ECR_MULTI).length >= 2 ? `docker buildx imagetools inspect ${ECR_MULTI}` : `docker buildx build --platform linux/amd64,linux/arm64 -t ${ECR_MULTI} --push .`),
+        check: (_h, r) => {
+            const it = r?.extra?.imagetools as { ref?: string; platforms?: string[] } | undefined;
+            return it?.ref === ECR_MULTI && (it.platforms?.length ?? 0) >= 2;
+        },
+        learned:
+            "Manifests: one for linux/amd64, one for linux/arm64, under a single tag. The amd64 half was built under emulation (QEMU), which is slow; CI often builds each platform on a native runner instead.",
+        quiz: { question: "What does a multi-platform push put in the registry?", options: ["An index pointing to one image per platform", "One image that runs on every CPU", "Two different tags"], answer: 0 },
+        solve: [`docker buildx build --platform linux/amd64,linux/arm64 -t ${ECR_MULTI} --push .`, `docker buildx imagetools inspect ${ECR_MULTI}`],
+    },
+    {
+        id: "distroless",
+        world: 8,
+        icon: "🫥",
+        title: "No shell inside",
+        story:
+            "Distroless images contain your runtime (here Node.js) and almost nothing else: no shell, no package manager. Dockerfile.slim (in Files) installs the packages in an alpine stage, then copies the app into gcr.io/distroless/nodejs20-debian12.",
+        goal: "Build myapp:slim from Dockerfile.slim, run it as slim on port 3012, try docker exec slim sh, and scan it with docker scout quickview.",
+        files: { "Dockerfile.slim": DOCKERFILE_SLIM },
+        hint: (h) => {
+            if (!h.imageByRef("myapp:slim")) return "docker build -f Dockerfile.slim -t myapp:slim .";
+            if (!ct(h, "slim")) return "docker run -d --name slim -p 3012:3000 myapp:slim";
+            if (!h.memo.slimNoShell) return "docker exec slim sh";
+            return "docker scout quickview myapp:slim";
+        },
+        check: (h, r) => {
+            if (r?.verb === "exec" && !r.ok && /\bslim\b/.test(r.raw) && r.lines.some((l) => /executable file not found/.test(l.text))) h.memo.slimNoShell = true;
+            return !!h.memo.slimNoShell && isRunning(h, "slim") && (r?.extra?.scout as { ref?: string } | undefined)?.ref === "myapp:slim";
+        },
+        learned:
+            "No shell to exec into, and none for an attacker either. Scout finds almost nothing to patch. The size is close to alpine's: the win is fewer packages, not fewer megabytes. To debug, use the :debug tag (it has busybox) or docker debug.",
+        quiz: { question: "Main reason to ship on a distroless base?", options: ["Fewer packages to patch and to attack", "Faster builds", "It includes debugging tools"], answer: 0 },
+        solve: ["docker build -f Dockerfile.slim -t myapp:slim .", "docker run -d --name slim -p 3012:3000 myapp:slim", "docker exec slim sh", "docker scout quickview myapp:slim"],
     },
 ];
 

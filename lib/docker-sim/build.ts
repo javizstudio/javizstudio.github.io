@@ -2,7 +2,7 @@
 // docker build: reads the Dockerfile from the project folder (the Files tab), uses the folder as the
 // build context, keeps a layer cache, supports multi-stage builds, and prints BuildKit-style output.
 
-import type { DockerHost, Image } from "./engine";
+import { HOST_PLATFORM, type DockerHost, type Image } from "./engine";
 import { fmtSize, SIZES, type ImageConfig, type Layer } from "./images";
 
 const { MB, KB } = SIZES;
@@ -61,9 +61,41 @@ const hashText = (s: string) => {
 
 type Stage = { name?: string; index: number; layers: Layer[]; config: ImageConfig; bins: string[]; fs: Record<string, string>; key: string; baseRef: string };
 
-export type BuildResult = { ok: boolean; lines: string[]; image?: Image; contextBytes: number; cachedSteps: number; ranSteps: number };
+export type BuildResult = { ok: boolean; lines: string[]; image?: Image; contextBytes: number; cachedSteps: number; ranSteps: number; /** Just the numbered steps, for multi-platform output */ steps?: string[]; seconds?: number };
 
-export function build(h: DockerHost, opts: { tag?: string; file?: string; contextDir?: string; noCache?: boolean }): BuildResult {
+/** "nginx" → docker.io/library/nginx, "gcr.io/distroless/x" stays as it is */
+const fullRef = (ref: string) => {
+    const first = ref.split("/")[0];
+    if (ref.includes("/") && (first.includes(".") || first.includes(":"))) return ref;
+    return `docker.io/${ref.includes("/") ? "" : "library/"}${ref}`;
+};
+
+export type BuildOptions = {
+    tag?: string;
+    file?: string;
+    contextDir?: string;
+    noCache?: boolean;
+    /** --build-arg NAME=value */
+    buildArgs?: Record<string, string>;
+    /** --platform linux/amd64 (default: this laptop's) */
+    platform?: string;
+    /** Show the platform in each step, like a multi-platform build does */
+    showPlatform?: boolean;
+};
+
+export function build(h: DockerHost, opts: BuildOptions): BuildResult {
+    const platform = opts.platform ?? HOST_PLATFORM;
+    // Building for another CPU runs under QEMU emulation: much slower
+    const slow = platform === HOST_PLATFORM ? 1 : 4;
+    const args: Record<string, string> = {};
+    const sub = (text: string, env: string[] = []) =>
+        text.replace(/\$\{(\w+)(?::-([^}]*))?\}|\$(\w+)/g, (m, a: string | undefined, def: string | undefined, b: string | undefined) => {
+            const k = (a ?? b)!;
+            if (k in args) return args[k] || def || "";
+            const e = env.find((x) => x.startsWith(k + "="));
+            if (e) return e.slice(k.length + 1);
+            return def ?? m;
+        });
     const file = opts.file ?? "Dockerfile";
     const dir = (opts.contextDir ?? ".").replace(/^\.\/?/, "").replace(/\/$/, "");
     const rel = (k: string) => (dir ? (k.startsWith(dir + "/") ? k.slice(dir.length + 1) : null) : k);
@@ -98,7 +130,7 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
         pad(` => => transferring dockerfile: ${text.length}B`) + "0.0s",
     ];
     const bases = instrs.filter((i) => i.op === "FROM").map((i) => i.args.split(/\s+/)[0]);
-    for (const b of [...new Set(bases)]) if (!instrs.some((i) => i.op === "FROM" && new RegExp(`\\bAS\\s+${b}$`, "i").test(i.args))) head.push(pad(` => [internal] load metadata for docker.io/library/${b.includes(":") ? b : b + ":latest"}`) + "0.9s");
+    for (const b of [...new Set(bases)]) if (!instrs.some((i) => i.op === "FROM" && new RegExp(`\\bAS\\s+${b}$`, "i").test(i.args))) head.push(pad(` => [internal] load metadata for ${fullRef(b.includes(":") || b.includes("$") ? b : b + ":latest")}`) + "0.9s");
     head.push(pad(` => [internal] load .dockerignore`) + "0.0s", pad(` => => transferring context: ${ignore.length ? 2 : 0}B`) + "0.0s", pad(` => [internal] load build context`) + "0.1s", pad(` => => transferring context: ${fmtSize(contextBytes)}`) + `${Math.max(0.1, contextBytes / (60 * MB)).toFixed(1)}s`);
 
     const stages: Stage[] = [];
@@ -111,14 +143,19 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
 
     const cachedLabels: string[] = [];
     const ranLabels: string[] = [];
+    const stepPrefix = () => `${opts.showPlatform ? platform + " " : ""}${stage?.name ? stage.name + " " : ""}${n}/${steps}`;
+    const stepLines: string[] = [];
     const stepLine = (label: string, hit: boolean, secs: number) => {
         (hit ? cachedLabels : ranLabels).push(label);
-        body.push(pad(` => ${hit ? "CACHED " : ""}[${stage?.name ? stage.name + " " : ""}${n}/${steps}] ${label}`) + `${hit ? "0.0" : secs.toFixed(1)}s`);
-        seconds += hit ? 0 : secs;
+        const line = pad(` => ${hit ? "CACHED " : ""}[${stepPrefix()}] ${label}`) + `${hit ? "0.0" : (secs * slow).toFixed(1)}s`;
+        body.push(line);
+        stepLines.push(line);
+        seconds += hit ? 0 : secs * slow;
     };
+    let npmFromCache = 0;
     const err = (label: string, out: string[], msg: string): BuildResult => ({
         ok: false,
-        lines: [`[+] Building ${seconds.toFixed(1)}s (${n}/${steps}) FINISHED`, ...head, ...body, pad(` => ERROR [${stage?.name ? stage.name + " " : ""}${n}/${steps}] ${label}`) + "1.2s", "------", ` > [${n}/${steps}] ${label}:`, ...out.map((l, i) => `${(0.4 + i * 0.05).toFixed(3)} ${l}`), "------", `ERROR: failed to solve: ${msg}`],
+        lines: [`[+] Building ${seconds.toFixed(1)}s (${n}/${steps}) FINISHED`, ...head, ...body, pad(` => ERROR [${stepPrefix()}] ${label}`) + "1.2s", "------", ` > [${n}/${steps}] ${label}:`, ...out.map((l, i) => `${(0.4 + i * 0.05).toFixed(3)} ${l}`), "------", `ERROR: failed to solve: ${msg}`],
         contextBytes,
         cachedSteps: cached,
         ranSteps: ran,
@@ -153,8 +190,20 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
     };
     const abs = (p: string) => (p.startsWith("/") ? p : `${stage!.config.WorkingDir.replace(/\/$/, "")}/${p}`.replace(/\/\.$/, "").replace(/\/\.\//g, "/"));
 
-    for (const instr of instrs) {
-        if (instr.op === "ARG") continue;
+    const consumed = new Set<string>();
+    for (const raw of instrs) {
+        if (raw.op === "ARG") {
+            // ARG NAME or ARG NAME=default: a variable that only exists while building
+            const m = /^(\w+)(?:=(.*))?$/.exec(raw.args.trim());
+            if (m) {
+                const given = opts.buildArgs?.[m[1]];
+                if (given !== undefined) consumed.add(m[1]);
+                args[m[1]] = given ?? (m[2] ?? "").replace(/^["']|["']$/g, "");
+            }
+            continue;
+        }
+        // $VAR and ${VAR} are replaced with ARG (and ENV) values, except in CMD, ENTRYPOINT and HEALTHCHECK, which run later
+        const instr = ["CMD", "ENTRYPOINT", "HEALTHCHECK"].includes(raw.op) ? raw : { ...raw, args: sub(raw.args, stage?.config.Env) };
         n++;
         if (instr.op === "FROM") {
             const [ref, as, name] = instr.args.split(/\s+/);
@@ -168,11 +217,12 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
                     if (!p.image) return err(`FROM docker.io/library/${ref}`, [], `${ref}: failed to resolve source metadata for docker.io/library/${ref}: ${p.error}`);
                     img = p.image;
                 }
-                base = { layers: [...img.layers], config: JSON.parse(JSON.stringify(img.config)), bins: img.bins, fs: h.imageFiles(img), key: hashText(img.id) };
+                base = { layers: [...img.layers], config: JSON.parse(JSON.stringify(img.config)), bins: img.bins, fs: h.imageFiles(img), key: hashText(platform === HOST_PLATFORM ? img.id : `${img.id}|${platform}`) };
             }
             stage = { name: as?.toUpperCase() === "AS" ? name : undefined, index: stages.length, ...base, baseRef: ref };
             stages.push(stage);
-            body.push(pad(` => [${stage.name ? stage.name + " " : ""}${n}/${steps}] FROM docker.io/library/${ref}`) + "0.0s");
+            body.push(pad(` => [${stepPrefix()}] FROM ${fullRef(ref)}`) + "0.0s");
+            stepLines.push(body[body.length - 1]);
             continue;
         }
         const st = stage!;
@@ -266,22 +316,39 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
                 break;
             }
             case "RUN": {
-                const run = runStep(st, instr.args);
-                const e = layer(instr, `RUN ${instr.args}`, "", () => run);
+                // RUN --mount=type=cache,target=/root/.npm npm install
+                let script = instr.args;
+                const caches: string[] = [];
+                for (let m = /^--(mount|network)=(\S+)\s+/.exec(script); m; m = /^--(mount|network)=(\S+)\s+/.exec(script)) {
+                    const o = Object.fromEntries(m[2].split(",").map((kv) => kv.split("=") as [string, string]));
+                    if (m[1] === "mount" && o.type === "cache" && o.target) caches.push(o.target);
+                    script = script.slice(m[0].length);
+                }
+                const cache = caches.length ? (h.cacheMounts[caches[0]] ??= []) : undefined;
+                const run = () => {
+                    const r = runStep(st, script, cache);
+                    if ("fromCache" in r) npmFromCache += r.fromCache ?? 0;
+                    return r;
+                };
+                // ARG values are environment variables for RUN: a new value means a new cache key from here on
+                const e = layer(instr, `RUN ${instr.args}`, Object.keys(args).length ? JSON.stringify(args) : "", run);
                 if (e) return e;
                 break;
             }
         }
     }
 
+    const unused = Object.keys(opts.buildArgs ?? {}).filter((k) => !consumed.has(k));
+    if (unused.length) body.push(` 1 warning found: build-arg ${unused.join(", ")} was given but the Dockerfile has no ARG with that name`);
+
     const final = stages[stages.length - 1];
     const id = hashText(final.key + JSON.stringify(final.config)) + h.hex(56);
-    const existing = h.images.find((i) => i.built && i.layers.length === final.layers.length && i.layers.every((l, k) => l.id === final.layers[k].id) && JSON.stringify(i.config) === JSON.stringify(final.config));
+    const existing = h.images.find((i) => i.built && (i.platforms ?? [HOST_PLATFORM]).join() === platform && i.layers.length === final.layers.length && i.layers.every((l, k) => l.id === final.layers[k].id) && JSON.stringify(i.config) === JSON.stringify(final.config));
     const tag = opts.tag ? (opts.tag.includes(":") ? opts.tag : `${opts.tag}:latest`) : undefined;
     let image: Image;
     if (existing) image = existing;
     else {
-        image = { id, tags: [], layers: final.layers, config: final.config, bins: final.bins, created: h.now, built: true };
+        image = { id, tags: [], layers: final.layers, config: final.config, bins: final.bins, created: h.now, built: true, platforms: [platform] };
         h.images.push(image);
     }
     if (tag) {
@@ -289,7 +356,7 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
         for (const i of h.images) if (i !== image) i.tags = i.tags.filter((t) => t !== tag);
         if (!image.tags.includes(tag)) image.tags.push(tag);
     }
-    h.memo.lastBuild = { tag, cached, ran, contextBytes, size: h.imageSize(image), stages: stages.length, cachedLabels, ranLabels };
+    h.memo.lastBuild = { tag, cached, ran, contextBytes, size: h.imageSize(image), stages: stages.length, cachedLabels, ranLabels, buildArgs: { ...args }, platform, npmFromCache };
     h.touch();
     return {
         ok: true,
@@ -297,6 +364,8 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
         cachedSteps: cached,
         ranSteps: ran,
         image,
+        steps: stepLines,
+        seconds,
         lines: [
             pad(`[+] Building ${seconds.toFixed(1)}s (${n + 4}/${n + 4}) FINISHED`) + "docker:desktop-linux",
             ...head,
@@ -312,7 +381,8 @@ export function build(h: DockerHost, opts: { tag?: string; file?: string; contex
 const bulkHits = (srcs: string[], bulk: Record<string, number>) => srcs.some((s) => s === "." || Object.keys(bulk).some((k) => k.startsWith(s.replace(/^\.\//, "").replace(/\/$/, ""))));
 
 /** What a RUN step does to the image. */
-function runStep(st: Stage, script: string): { size: number; files?: Record<string, string>; secs: number } | { error: string[]; msg: string } {
+function runStep(st: Stage, script: string, cache?: string[]): { size: number; files?: Record<string, string>; secs: number; fromCache?: number } | { error: string[]; msg: string } {
+    let fromCache = 0;
     const files: Record<string, string> = {};
     let size = 0;
     let secs = 0.3;
@@ -335,7 +405,17 @@ function runStep(st: Stage, script: string): { size: number; files?: Record<stri
             const deps = Object.keys({ ...(pkg.dependencies ?? {}), ...(args[0] === "ci" || args.includes("--omit=dev") ? {} : pkg.devDependencies ?? {}) });
             for (const d of deps) files[`${wd}/node_modules/${d}/package.json`] = JSON.stringify({ name: d });
             size += 1.5 * MB + deps.length * 2.4 * MB;
-            secs += 2 + deps.length * 1.1;
+            // Each package is downloaded, unless a cache mount already has it from an earlier build
+            for (const d of deps) {
+                if (cache?.includes(d)) {
+                    fromCache++;
+                    secs += 0.2;
+                } else {
+                    secs += 3.1;
+                    cache?.push(d);
+                }
+            }
+            secs += 1.5;
         } else if (bin === "npm" && args[0] === "run") {
             const pkg = (() => {
                 try {
@@ -372,5 +452,5 @@ function runStep(st: Stage, script: string): { size: number; files?: Record<stri
             size += 2 * KB;
         }
     }
-    return { size, files, secs };
+    return { size, files, secs, fromCache };
 }

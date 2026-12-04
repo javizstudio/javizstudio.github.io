@@ -167,6 +167,20 @@ const demo = (repo: string, cmd: string, id: string, ports: number[] = [3000], h
     bins: [...ALPINE_BINS, "node", "npm", cmd],
     ageDays: 7,
 });
+// Google's distroless Node.js image: Node and its libraries, no shell, no package manager
+CATALOG.push({
+    repo: "gcr.io/distroless/nodejs20-debian12",
+    tags: ["latest", "nonroot"],
+    layers: [
+        { id: "d1570a5e0b17", size: 2.4 * MB, createdBy: "bazel build //base:static (distroless static base)", files: { "/etc/os-release": 'PRETTY_NAME="Distroless"\nNAME="Debian GNU/Linux"\nVERSION_ID="12"\nID=debian\nHOME_URL="https://github.com/GoogleContainerTools/distroless"\n', "/etc/passwd": "root:x:0:0:root:/root:/sbin/nologin\nnonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n" } },
+        { id: "d2681b6f1c28", size: 17.9 * MB, createdBy: "bazel build //base:cc (glibc, libssl, libstdc++)" },
+        { id: "d3792c7a2d39", size: 98.6 * MB, createdBy: "bazel build //nodejs:nodejs20", files: { "/nodejs/bin/node": "\u007fELF (node 20.18.0)" } },
+    ],
+    config: { Entrypoint: ["/nodejs/bin/node"], Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"], ExposedPorts: [], WorkingDir: "/" },
+    bins: [],
+    ageDays: 3,
+});
+
 CATALOG.push(
     // Connects to Postgres at $DB_HOST with $DB_PASSWORD, then serves the number of notes on :3000
     demo("captain/notes-api", "notes-api", "a1b2c3d4e5f6"),
