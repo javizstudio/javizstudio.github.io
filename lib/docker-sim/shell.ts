@@ -3,6 +3,7 @@
 import { tokenize } from "@/lib/k8s-sim";
 import { docker, type Line, type Out } from "./cli";
 import { ECR_HOST, type DockerHost } from "./engine";
+import { ecrExtra, ecsCli, kompose, logsCli } from "./aws";
 
 export type ExecResult = Out & { raw: string; tool: string; args: string[]; clear?: boolean; file?: string };
 
@@ -29,6 +30,9 @@ export const HELP: Line[] = [
     out("  Debug:     docker inspect -f '{{.State.ExitCode}}' NAME   docker stats --no-stream   docker run --restart on-failure -m 256m …"),
     out("  Ship:      aws ecr create-repository --repository-name myapp   docker tag   docker push   docker scout quickview IMAGE"),
     out("             aws ecr get-login-password | docker login --username AWS --password-stdin 111122223333.dkr.ecr.us-east-1.amazonaws.com"),
+    out("  AWS:       aws ecr put-image-tag-mutability|put-lifecycle-policy|start-lifecycle-policy-preview|get-lifecycle-policy-preview"),
+    out("             aws ecs register-task-definition --cli-input-json file://taskdef.json   aws ecs run-task|describe-tasks   aws logs tail /ecs/myapp"),
+    out("             kompose convert -o k8s/"),
     out("  Laptop:    curl localhost:8080   ls   cat <file>   clear   help"),
 ];
 
@@ -144,6 +148,8 @@ export class DockerShell {
                 return mk({ lines: HELP }, "help");
             case "aws":
                 return mk(awsCli(h, rest), `aws ${rest.slice(0, 2).join(" ")}`);
+            case "kompose":
+                return mk(kompose(h, rest), "kompose");
             case "kubectl":
                 return mk({ ok: false, lines: [err("kubectl isn't installed on this laptop. Kubernetes lives in EKS Captain 😉")] }, tool);
             default:
@@ -163,7 +169,11 @@ function awsCli(h: DockerHost, args: string[]): { ok: boolean; lines: Line[]; ex
     const json = (v: unknown) => JSON.stringify(v, null, 4).split("\n").map(out);
     const fail = (t: string) => ({ ok: false, lines: ["", t].map(err), extra: {} });
     if (svc === "sts" && op === "get-caller-identity") return { ok: true, lines: json({ UserId: "AROAEXAMPLE:captain", Account: "111122223333", Arn: "arn:aws:sts::111122223333:assumed-role/captain-admin/captain" }), extra: {} };
-    if (svc !== "ecr") return fail("aws: this laptop's practice AWS CLI supports: aws ecr create-repository | describe-repositories | describe-images | get-login-password, aws sts get-caller-identity");
+    if (svc === "ecs") return ecsCli(h, op ?? "", args);
+    if (svc === "logs") return logsCli(h, op ?? "", args);
+    const extra = svc === "ecr" ? ecrExtra(h, op ?? "", args) : undefined;
+    if (extra) return extra;
+    if (svc !== "ecr") return fail("aws: this laptop's practice AWS CLI supports: aws ecr …, aws ecs …, aws logs tail, aws sts get-caller-identity (type help)");
     const repoUri = (n: string) => `${ECR_HOST}/${n}`;
     switch (op) {
         case "get-login-password":

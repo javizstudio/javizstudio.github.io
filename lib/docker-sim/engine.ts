@@ -3,6 +3,7 @@
 
 import { CATALOG, findBase, splitRef, SIZES, type ImageConfig, type Layer } from "./images";
 import { containerExec } from "./inside";
+import type { AwsState } from "./aws";
 
 export type Image = {
     id: string;
@@ -15,6 +16,8 @@ export type Image = {
     built?: boolean;
     /** CPU platforms the image has, e.g. ["linux/amd64", "linux/arm64"]. See platformsOf for the defaults. */
     platforms?: string[];
+    /** When it was pushed (registry copies only) */
+    pushedAt?: number;
 };
 
 /** This laptop is a Mac with an Apple chip */
@@ -113,6 +116,8 @@ export class DockerHost {
     logins: string[] = [];
     /** ECR repositories that exist */
     ecrRepos: string[] = [];
+    /** The pretend AWS account: ECR repository settings, ECS task definitions and tasks (CloudWatch logs come from the tasks) */
+    aws: AwsState = { repos: {}, taskDefs: {}, tasks: [], clusters: ["captain"] };
     /** What happened, for docker events */
     events: { t: number; type: "container" | "image" | "volume" | "network"; action: string; id: string; attrs: Record<string, string> }[] = [];
     /** BuildKit cache mounts (RUN --mount=type=cache,target=…): target → what's stored there, kept between builds */

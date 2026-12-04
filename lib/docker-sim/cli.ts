@@ -8,6 +8,7 @@ import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
 import { ECR_HOST, HOST_PLATFORM, PUBLIC_REGISTRIES, archOf, platformsOf, registryHost } from "./engine";
 import { findBase } from "./images";
+import { pushRefused } from "./aws";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 export type Out = { lines: Line[]; ok: boolean; verb: string; extra: Record<string, any> };
@@ -310,7 +311,9 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 if (!h.logins.includes(host)) return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://${host}/v2/: 401 Unauthorized`)] };
                 const name = repo.slice(host.length + 1);
                 if (!h.ecrRepos.includes(name)) return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: name unknown: The repository with name '${name}' does not exist in the registry with id '111122223333'`)] };
-                h.registry[full] = { ...image, tags: [full], platforms: plats };
+                const refused = pushRefused(h, full, image);
+                if (refused) return { ...res, ok: false, lines: [...outLines.map(out), err(`ERROR: failed to solve: failed to push ${full}: ${refused}`)] };
+                h.registry[full] = { ...image, tags: [full], platforms: plats, pushedAt: h.now };
                 outLines.push(" => => pushing layers", ` => => pushing manifest for ${full}`);
                 pushed = full;
             }
@@ -937,7 +940,9 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             const remoteLayers = new Set(Object.values(h.registry).flatMap((i) => i.layers.map((l) => l.id)));
             for (const l of [...img.layers].reverse().filter((x) => x.size > 0)) lines2.push(out(`${l.id}: ${remoteLayers.has(l.id) ? "Layer already exists" : "Pushed"}`));
             lines2.push(out(`${tag}: digest: sha256:${img.id.slice(0, 64).padEnd(64, "0")} size: ${1000 + img.layers.length * 211}`));
-            h.registry[`${repo}:${tag}`] = { ...img, tags: [`${repo}:${tag}`] };
+            const refused = pushRefused(h, `${repo}:${tag}`, img);
+            if (refused) return { ...res, ok: false, lines: [...lines2.slice(0, 1), err(refused)], extra: { push: { ok: false, immutable: true } } };
+            h.registry[`${repo}:${tag}`] = { ...img, tags: [`${repo}:${tag}`], pushedAt: h.now };
             h.touch();
             return { ...res, lines: lines2, extra: { push: { ok: true, ref: `${repo}:${tag}`, reused: img.layers.filter((l) => remoteLayers.has(l.id)).length } } };
         }

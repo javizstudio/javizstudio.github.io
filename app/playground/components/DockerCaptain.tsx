@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { DockerHost, DockerShell, HELP, fmtSize, platformsOf, statusOf, type Container, type ExecResult, type Image } from "@/lib/docker-sim";
+import { DockerHost, DockerShell, HELP, ecsTaskStatus, fmtSize, platformsOf, statusOf, type Container, type ExecResult, type Image } from "@/lib/docker-sim";
 import { WORLDS, missions, rankFor, worldStart } from "../docker-captain/missions";
 import { hostAt, prepareMission } from "../docker-captain/game";
 import { incidentHost, pickIncidents, scoreFor, type Incident } from "../docker-captain/incidents";
@@ -610,6 +610,22 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                                 {ref.split("/").slice(1).join("/")} · {cpuLabel(img)}
                             </span>
                         ))}
+                    </div>
+                </div>
+            )}
+
+            {h.aws.tasks.length > 0 && (
+                <div className="mt-3 text-xs">
+                    <p className="text-sm font-bold opacity-90">🚀 Amazon ECS · cluster captain (Fargate)</p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {h.aws.tasks.slice(-6).map((t) => {
+                            const st = ecsTaskStatus(h, t);
+                            return (
+                                <span key={t.arn} className={`rounded-xl px-2.5 py-1 font-mono ${st === "RUNNING" ? "bg-[#22c55e]/80" : st === "STOPPED" ? "bg-[#dc2626]/80" : "bg-white/15"}`} title={t.outcome.reason ?? t.image}>
+                                    {t.family}:{t.revision} · {st}
+                                </span>
+                            );
+                        })}
                     </div>
                 </div>
             )}

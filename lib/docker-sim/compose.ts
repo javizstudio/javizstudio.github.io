@@ -110,6 +110,9 @@ function merge(base: any, over: any): any {
     return over;
 }
 
+/** The compose project as compose sees it (for tools like kompose) */
+export const loadComposeProject = (h: DockerHost, files: string[] = []) => loadProject(h, files);
+
 function loadProject(h: DockerHost, fileArgs: string[] = [], profiles: string[] = []): Project {
     const main = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].find((f) => h.files[f] !== undefined) ?? "compose.yaml";
     // Without -f, compose also reads compose.override.yaml when it exists

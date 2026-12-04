@@ -4,3 +4,4 @@ export { DockerShell, HELP, type ExecResult } from "./shell";
 export { docker, statusOf, ago, type Line } from "./cli";
 export { build, parseDockerfile } from "./build";
 export { fmtSize, CATALOG } from "./images";
+export { statusOf as ecsTaskStatus, type EcsTask } from "./aws";

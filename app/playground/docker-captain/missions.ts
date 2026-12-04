@@ -17,6 +17,7 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🛑", title: "Processes & shutdown", summary: "PID 1, shell form vs exec form, why docker stop can take 10 seconds (exit 137), --init, and graceful shutdown with a SIGTERM handler." },
     { icon: "🏗", title: "Compose for real projects", summary: "${VARIABLES} and .env, docker compose config, override files for dev vs prod, profiles for optional tools, one-off jobs with compose run, scaling with port ranges." },
     { icon: "💽", title: "Disk & logs", summary: "Logs that fill the disk, log rotation with max-size and max-file, docker system df -v, pruning safely, docker diff and cp, and docker events." },
+    { icon: "☁", title: "From Docker to AWS", summary: "Immutable tags and lifecycle policies in ECR, an ECS task definition, running on Fargate (and why an arm64 image fails there), and turning compose.yaml into Kubernetes YAML." },
 ];
 
 export const RANKS = [
@@ -32,6 +33,7 @@ export const RANKS = [
     { from: 55, icon: "🛑", title: "Process Wrangler" },
     { from: 60, icon: "🏗", title: "Stack Architect" },
     { from: 65, icon: "💽", title: "Disk Detective" },
+    { from: 70, icon: "☁", title: "Cloud Shipper" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -423,6 +425,48 @@ const app = express();
 app.get("/", (req, res) => res.send("Hello from Captain's app (hotfix)"));
 app.listen(3000);
 `;
+
+const LIFECYCLE_JSON = `{
+  "rules": [
+    {
+      "rulePriority": 1,
+      "description": "Keep only the 2 newest images",
+      "selection": { "tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 2 },
+      "action": { "type": "expire" }
+    }
+  ]
+}
+`;
+const TASKDEF_JSON = `{
+  "family": "myapp",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::111122223333:role/ecsTaskExecutionRole",
+  "containerDefinitions": [
+    {
+      "name": "myapp",
+      "image": "REPLACE_WITH_YOUR_IMAGE",
+      "essential": true,
+      "portMappings": [{ "containerPort": 3000, "protocol": "tcp" }],
+      "environment": [{ "name": "APP_VERSION", "value": "ecs" }],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": { "awslogs-group": "/ecs/myapp", "awslogs-region": "us-east-1", "awslogs-stream-prefix": "myapp" }
+      }
+    }
+  ]
+}
+`;
+const IMMUTABLE = "aws ecr put-image-tag-mutability --repository-name myapp --image-tag-mutability IMMUTABLE";
+const REGISTER = "aws ecs register-task-definition --cli-input-json file://taskdef.json";
+const RUN_TASK = 'aws ecs run-task --cluster captain --task-definition myapp --launch-type FARGATE --network-configuration "awsvpcConfiguration={subnets=[subnet-0a1b2c3d],assignPublicIp=ENABLED}"';
+const lastTaskId = (h: DockerHost) => h.aws.tasks[h.aws.tasks.length - 1]?.arn.split("/").pop();
+const DESCRIBE = (h: DockerHost) => `aws ecs describe-tasks --cluster captain --tasks ${lastTaskId(h) ?? "<task ID>"}`;
+const setTaskImage = (tag: string) => (h: DockerHost) => h.writeFile("taskdef.json", (h.files["taskdef.json"] ?? TASKDEF_JSON).replace(/"image": "[^"]*"/, `"image": "${ECR}/myapp:${tag}"`));
+const tasksOf = (r?: ExecResult) => (r?.verb === "aws ecs describe-tasks" ? (r.extra.tasks as { status: string; revision: number; reason?: string }[] | undefined) : undefined);
+const tdImage = (h: DockerHost) => h.aws.taskDefs.myapp?.[h.aws.taskDefs.myapp.length - 1]?.doc.containerDefinitions?.[0]?.image as string | undefined;
 
 const COMPOSE_BUILD = (stack: string) =>
     stack.replace(
@@ -1780,6 +1824,129 @@ export const missions: Mission[] = [
             "create, start, then oom and die with exitCode=137 a minute and a half later: the kernel killed it for going over its 128 MB limit, which is why the log just stops. docker inspect shows OOMKilled too. Monitoring tools read this same event stream.",
         quiz: { question: "A container's log stops with no error. A good next step is…", options: ["docker events (or inspect) to see how it died", "docker system prune", "docker pull"], answer: 0 },
         solve: ["docker events --since 24h --until now --filter container=nightly"],
+    },
+
+    // ================= World 14: From Docker to AWS =================
+    {
+        id: "immutable",
+        world: 13,
+        icon: "🔏",
+        title: "Tags that don't move",
+        story:
+            "In ECR, anyone with push rights can push a different image under an existing tag, and production changes under you. An immutable repository refuses that: a tag means one image, forever. Turn it on, then try to overwrite myapp:1.4.",
+        goal: "Make the myapp repository immutable, see a push of a different image as 1.4 fail, then push it as 1.5.",
+        hint: (h) => {
+            if (!h.aws.repos.myapp?.immutable) return IMMUTABLE;
+            if (!h.memo.immutableRefused) return h.imageByRef(ECR_IMAGE)?.id === h.imageByRef("myapp:3.0")?.id ? `docker push ${ECR_IMAGE}` : `docker tag myapp:3.0 ${ECR_IMAGE}`;
+            return h.imageByRef(`${ECR}/myapp:1.5`) ? `docker push ${ECR}/myapp:1.5` : `docker tag myapp:3.0 ${ECR}/myapp:1.5`;
+        },
+        check: (h, r) => {
+            if (r?.verb === "push" && (r.extra.push as { immutable?: boolean } | undefined)?.immutable) h.memo.immutableRefused = true;
+            return !!h.aws.repos.myapp?.immutable && !!h.memo.immutableRefused && !!h.registry[`${ECR}/myapp:1.5`];
+        },
+        learned:
+            '"cannot be overwritten because the repository is immutable". Every release gets a new tag, and 1.4 always means the same image. For even more certainty, deploy by digest (myapp@sha256:…).',
+        quiz: { question: "In an immutable repository you push a new image as an existing tag. What happens?", options: ["The push is refused", "The tag moves to the new image", "Both images keep the tag"], answer: 0 },
+        solve: [IMMUTABLE, `docker tag myapp:3.0 ${ECR_IMAGE}`, `docker push ${ECR_IMAGE}`, `docker tag myapp:3.0 ${ECR}/myapp:1.5`, `docker push ${ECR}/myapp:1.5`],
+    },
+    {
+        id: "lifecycle",
+        world: 13,
+        icon: "🗑",
+        title: "Lifecycle policy",
+        story:
+            "Every build pushes another image, and ECR storage costs money. A lifecycle policy expires old images automatically. lifecycle.json (in Files) keeps the 2 newest. Preview it before you apply it: lifecycle rules don't ask which images are still in use.",
+        goal: "List the images, preview lifecycle.json, then apply it with put-lifecycle-policy.",
+        files: { "lifecycle.json": LIFECYCLE_JSON },
+        hint: (h) => {
+            if (!h.memo.lcPreviewed) return h.aws.repos.myapp?.preview ? "aws ecr get-lifecycle-policy-preview --repository-name myapp" : "aws ecr start-lifecycle-policy-preview --repository-name myapp --lifecycle-policy-text file://lifecycle.json";
+            return "aws ecr put-lifecycle-policy --repository-name myapp --lifecycle-policy-text file://lifecycle.json";
+        },
+        check: (h, r) => {
+            if (r?.verb === "aws ecr get-lifecycle-policy-preview" && r.ok) h.memo.lcPreviewed = true;
+            return !!h.memo.lcPreviewed && !!h.aws.repos.myapp?.lifecycle && !h.registry[ECR_IMAGE];
+        },
+        learned:
+            "The preview listed 1.4, the oldest, and the policy expired it. prod on your laptop still runs 1.4, but nothing could pull it again. Real policies keep more images, and use tagPrefixList to protect release tags while expiring untagged or dev images quickly.",
+        quiz: { question: "Why preview a lifecycle policy first?", options: ["It may delete images that are still deployed", "Previews are required", "It's faster"], answer: 0 },
+        solve: ["aws ecr describe-images --repository-name myapp", "aws ecr start-lifecycle-policy-preview --repository-name myapp --lifecycle-policy-text file://lifecycle.json", "aws ecr get-lifecycle-policy-preview --repository-name myapp", "aws ecr put-lifecycle-policy --repository-name myapp --lifecycle-policy-text file://lifecycle.json"],
+    },
+    {
+        id: "taskdef",
+        world: 13,
+        icon: "📋",
+        title: "An ECS task definition",
+        story:
+            "Amazon ECS runs containers for you, and Fargate means you don't manage any servers. A task definition is ECS's docker run: image, CPU and memory (-m), portMappings (-p), environment (-e), and logConfiguration (awslogs sends the logs to CloudWatch). taskdef.json (in Files) is ready except for the image.",
+        goal: `Put your image (${ECR}/myapp:1.5) in taskdef.json and register it.`,
+        files: { "taskdef.json": TASKDEF_JSON },
+        fix: { label: "✏️ Fill in the image for me", file: "taskdef.json", apply: setTaskImage("1.5") },
+        hint: (h) => (/REPLACE_WITH_YOUR_IMAGE/.test(h.files["taskdef.json"] ?? "") ? `Replace REPLACE_WITH_YOUR_IMAGE in taskdef.json with ${ECR}/myapp:1.5 (or use the button below), Save. Then: ${REGISTER}` : REGISTER),
+        check: (h) => !!tdImage(h) && !!h.registry[tdImage(h)!],
+        learned:
+            "Revision 1 of the myapp family. Task definitions are versioned: every change registers a new revision, and you can roll back to an old one. cpu 256 is a quarter of a vCPU, memory 512 is MiB.",
+        quiz: { question: "Which part of a task definition is like docker run -p 3000:3000?", options: ["portMappings", "environment", "cpu"], answer: 0 },
+        solve: [setTaskImage("1.5"), REGISTER],
+    },
+    {
+        id: "fargate",
+        world: 13,
+        icon: "🚀",
+        title: "Run it on Fargate",
+        story:
+            "Start one task from the task definition. Fargate needs a network for it (a subnet in your VPC). The task goes PROVISIONING → PENDING → RUNNING, or it stops. Check on it after a few seconds, and if it stopped, read its logs in CloudWatch.",
+        goal: "Run a task, check it with describe-tasks, and read why it stopped with aws logs tail /ecs/myapp.",
+        hint: (h) => {
+            if (!h.aws.tasks.length) return RUN_TASK;
+            if (!h.memo.sawStopped) return DESCRIBE(h);
+            return "aws logs tail /ecs/myapp";
+        },
+        check: (h, r) => {
+            if (tasksOf(r)?.some((t) => t.status === "STOPPED")) h.memo.sawStopped = true;
+            return !!h.memo.sawStopped && r?.verb === "aws logs tail" && r.lines.some((l) => /exec format error/.test(l.text));
+        },
+        learned:
+            '"Essential container in task exited", and the log says "exec format error": World 9 all over again. 1.5 was built on your arm64 Mac, and Fargate runs X86_64 unless the task definition asks for ARM64 (runtimePlatform: cpuArchitecture).',
+        quiz: { question: "Fargate's default CPU architecture is…", options: ["X86_64 (amd64)", "ARM64", "Whatever the image has"], answer: 0 },
+        solve: [RUN_TASK, { waitFor: (h) => h.now - (h.aws.tasks[h.aws.tasks.length - 1]?.createdAt ?? h.now) >= 8 }, DESCRIBE, "aws logs tail /ecs/myapp"],
+    },
+    {
+        id: "fargatefix",
+        world: 13,
+        icon: "✅",
+        title: "Fix it and run again",
+        story:
+            "Build for both CPUs and push a new tag (the repository is immutable, so 1.5 can't be replaced). Point the task definition at it, register revision 2, and run again. (Setting runtimePlatform to ARM64 would work too: Graviton is cheaper.)",
+        goal: `Push ${ECR}/myapp:1.6 for linux/amd64 and linux/arm64, use it in taskdef.json, register it, run a task and see it RUNNING.`,
+        fix: { label: "✏️ Use 1.6 in taskdef.json for me", file: "taskdef.json", apply: setTaskImage("1.6") },
+        hint: (h) => {
+            if (!h.registry[`${ECR}/myapp:1.6`]) return `docker buildx build --platform linux/amd64,linux/arm64 -t ${ECR}/myapp:1.6 --push .`;
+            if (!/myapp:1\.6/.test(h.files["taskdef.json"] ?? "")) return 'Change the image in taskdef.json to …/myapp:1.6 (or use the button below), Save.';
+            if (tdImage(h) !== `${ECR}/myapp:1.6`) return REGISTER;
+            const t = h.aws.tasks[h.aws.tasks.length - 1];
+            if (!t || t.image !== `${ECR}/myapp:1.6`) return RUN_TASK;
+            return DESCRIBE(h);
+        },
+        check: (_h, r) => !!tasksOf(r)?.some((t) => t.status === "RUNNING" && t.revision >= 2),
+        learned:
+            "RUNNING on Fargate: the same image you built and ran on your laptop, now on AWS. An ECS service would keep a number of these tasks running behind a load balancer and replace them on every deploy.",
+        quiz: { question: "You changed the image in a task definition. What do you register?", options: ["A new revision of the same family", "A new cluster", "Nothing, ECS notices"], answer: 0 },
+        solve: [`docker buildx build --platform linux/amd64,linux/arm64 -t ${ECR}/myapp:1.6 --push .`, setTaskImage("1.6"), REGISTER, RUN_TASK, { waitFor: (h) => h.now - (h.aws.tasks[h.aws.tasks.length - 1]?.createdAt ?? h.now) >= 8 }, DESCRIBE],
+    },
+    {
+        id: "kompose",
+        world: 13,
+        icon: "☸",
+        title: "From compose to Kubernetes",
+        story:
+            "Kubernetes (and Amazon EKS) is the other big way to run containers. kompose turns compose.yaml into Kubernetes files: each service becomes a Deployment (and a Service if it has ports), each volume a PersistentVolumeClaim, each secret a Secret.",
+        goal: "Convert compose.yaml with kompose convert -o k8s/ and open one of the files.",
+        hint: (h) => (Object.keys(h.files).some((f) => f.startsWith("k8s/")) ? "cat k8s/api-deployment.yaml" : "kompose convert -o k8s/"),
+        check: (h, r) => r?.tool === "cat" && /^k8s\/.+\.yaml$/.test((r.args[0] ?? "").replace(/^\.\//, "")) && Object.keys(h.files).filter((f) => f.startsWith("k8s/") && f.endsWith("-deployment.yaml")).length >= 3,
+        learned:
+            "Deployments, Services, a PVC and a Secret, all in k8s/ (see Files). The ideas are the same: images, ports, environment, volumes, secrets. Kubernetes adds replicas, rolling updates, probes and self-healing. That's EKS Captain's world. You're a Container Hero! 🎉",
+        quiz: { question: "A compose service with ports becomes, in Kubernetes…", options: ["A Deployment and a Service", "A Pod only", "A Namespace"], answer: 0 },
+        solve: ["kompose convert -o k8s/", "cat k8s/api-deployment.yaml"],
     },
 ];
 
