@@ -485,7 +485,7 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                 ) : (
                     published.map(({ c, p }) => (
                         <span key={`${c.id}-${p.host}`} className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-xs">
-                            :{p.host} <span className="eks-flow">→</span> {c.name}:{p.container}
+                            {p.ip ?? ""}:{p.host} <span className="eks-flow">→</span> {c.name}:{p.container}
                         </span>
                     ))
                 )}
@@ -528,6 +528,7 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                                         </span>
                                     )}
                                     {c.restart !== "no" && <span className="rounded bg-[#e9d5ff] px-1.5">🔁 {c.restart}</span>}
+                                    {(c.networks.includes("host") || c.networks.includes("none")) && <span className="rounded bg-[#e0e7ff] px-1.5">🕸 {c.networks.includes("host") ? "host network" : "no network"}</span>}
                                     {c.oomKilled && <span className="rounded bg-[#fecaca] px-1.5">💥 OOMKilled</span>}
                                     {c.health && c.state === "running" && (
                                         <span className={`rounded px-1.5 ${c.health.status === "healthy" ? "bg-[#bbf7d0]" : c.health.status === "unhealthy" ? "bg-[#fecaca]" : "bg-[#fef9c3]"}`}>

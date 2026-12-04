@@ -2,7 +2,7 @@
 // The docker command line.
 
 import { build } from "./build";
-import { DockerHost, TICK_SECONDS, containerBytes, logPath, processesOf, volumeBytes, type Container, type Image, type Mount } from "./engine";
+import { DockerHost, TICK_SECONDS, containerBytes, logPath, portLabel, processesOf, volumeBytes, type Container, type Image, type Mount } from "./engine";
 import { DOCKER_SOCKET, containerExec, hasShell, setDockerCli } from "./inside";
 import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
@@ -42,7 +42,7 @@ export function statusOf(h: DockerHost, c: Container): string {
     return "Created";
 }
 
-const portsOf = (c: Container) => (c.state === "running" ? c.ports.map((p) => `0.0.0.0:${p.host}->${p.container}/tcp`).join(", ") : "");
+const portsOf = (c: Container) => (c.state === "running" ? c.ports.map(portLabel).join(", ") : "");
 const short = (id: string) => id.slice(0, 12);
 const imageName = (h: DockerHost, c: Container) => {
     const img = h.images.find((i) => i.id === c.imageId);
@@ -358,13 +358,15 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) return fail(`docker: Error response from daemon: Invalid container name (${name}), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed.`);
             }
             // Ports
-            const ports: { host: number; container: number }[] = [];
+            // -p 8080:80, -p 127.0.0.1:8080:80 (only this machine), -p 80 (a random host port)
+            const ports: { host: number; container: number; ip?: string }[] = [];
             for (const p of a.flags.publish ?? []) {
                 const parts = p.replace(/\/tcp$/, "").split(":");
                 const cport = Number(parts[parts.length - 1]);
                 const hport = parts.length >= 2 ? Number(parts[parts.length - 2]) : 32768 + Math.floor(h.rng() * 30000);
-                if (!cport || !hport) return fail(`docker: invalid publish opts format (should be name=value but got '${p}')`);
-                ports.push({ host: hport, container: cport });
+                const ip = parts.length === 3 ? parts[0] : undefined;
+                if (!cport || !hport || (ip !== undefined && !/^\d+\.\d+\.\d+\.\d+$/.test(ip))) return fail(`docker: invalid publish opts format (should be name=value but got '${p}')`);
+                ports.push({ host: hport, container: cport, ...(ip && ip !== "0.0.0.0" ? { ip } : {}) });
             }
             // Image (pull if needed)
             let img = h.imageByRef(ref);
@@ -411,6 +413,11 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             }
             const network = last(a, "network") ?? "bridge";
             if (!h.networks.some((n) => n.name === network)) return fail(`docker: Error response from daemon: network ${network} not found.`);
+            // On the host network the container uses the laptop's ports directly: -p means nothing
+            if ((network === "host" || network === "none") && ports.length) {
+                lines.push(err(network === "host" ? "WARNING: Published ports are discarded when using host network mode" : "WARNING: Published ports are discarded when using the none network"));
+                ports.length = 0;
+            }
             const memLimit = last(a, "memory");
             const memoryMi = memLimit ? parseMemory(memLimit) : undefined;
             if (memLimit && memoryMi === undefined) return fail(`invalid argument "${memLimit}" for "-m, --memory" flag: invalid size: '${memLimit}'`);
@@ -662,7 +669,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         case "port": {
             const c = findC(rest[0]);
             if (!c) return noSuch(rest[0] ?? "");
-            return { ...res, lines: c.ports.map((p) => out(`${p.container}/tcp -> 0.0.0.0:${p.host}`)) };
+            return { ...res, lines: c.ports.map((p) => out(`${p.container}/tcp -> ${p.ip ?? "0.0.0.0"}:${p.host}`)), extra: { container: c.name, ports: c.ports } };
         }
 
         case "rename": {

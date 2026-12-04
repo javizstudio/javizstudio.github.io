@@ -15,7 +15,7 @@ let dockerCli: ((h: DockerHost, tokens: string[]) => { lines: Line[]; ok: boolea
 export const setDockerCli = (f: typeof dockerCli) => void (dockerCli = f);
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 
-export type ExecExtra = { du?: Record<string, number>; ps?: { pid: number; cmd: string }[]; wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
+export type ExecExtra = { ifaces?: string[]; du?: Record<string, number>; ps?: { pid: number; cmd: string }[]; wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
 
 function words(line: string): string[] {
     const outW: string[] = [];
@@ -175,6 +175,22 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
                     extra.wrote.push(abs(p));
                 }
             break;
+        case "ip": {
+            // ip addr: the container's network interfaces (none: only the loopback)
+            if (!["a", "addr", "address"].includes(rest[0] ?? "")) {
+                lines.push(err("ip: only 'ip addr' works in this practice terminal"));
+                return 1;
+            }
+            output = ["1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN qlen 1000", "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00", "    inet 127.0.0.1/8 scope host lo"];
+            if (c.networks.includes("host")) output.push("2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 65535 qdisc pfifo_fast state UP qlen 1000", "    inet 192.168.65.3/24 brd 192.168.65.255 scope global eth0", "    (the Docker Desktop VM's own interface: this container shares the host's network)");
+            else
+                c.networks
+                    .filter((n) => n !== "none" && c.ips[n])
+                    .forEach((n, i) => output.push(`${i + 2}: eth${i}@if${40 + i}: <BROADCAST,MULTICAST,UP,LOWER_UP,M-DOWN> mtu 65535 qdisc noqueue state UP`, `    inet ${c.ips[n]}/16 brd ${c.ips[n].split(".").slice(0, 2).join(".")}.255.255 scope global eth${i}   (network ${n})`));
+            extra.ifaces = c.networks.includes("host") ? ["lo", "eth0"] : ["lo", ...c.networks.filter((n) => n !== "none" && c.ips[n]).map((_, i) => `eth${i}`)];
+            h.memo.lastIfaces = { container: c.name, networks: [...c.networks], ifaces: extra.ifaces };
+            break;
+        }
         case "du": {
             // du -sh /var/lib/docker/containers/* (with Docker's own folder mounted in): one line per container
             const paths = rest.filter((x) => !x.startsWith("-"));
@@ -274,7 +290,34 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
                 return 2;
             }
             const [, host, portStr, path = "/"] = m;
-            const target = host === "localhost" || host === "127.0.0.1" ? c : h.resolve(c, host);
+            const isWget = name === "wget";
+            const refused = (ip: string) => lines.push(err(isWget ? `wget: can't connect to remote host (${ip}): Connection refused` : `curl: (7) Failed to connect to ${host} port ${portStr ?? 80} after 0 ms: Couldn't connect to server`));
+            const offline = c.networks.includes("none");
+            // host.docker.internal: Docker Desktop's name for the laptop itself, seen from a container
+            if (host === "host.docker.internal" && !offline) {
+                const svc = h.hostServices[Number(portStr ?? 80)];
+                const pub = h.portOwner(Number(portStr ?? 80));
+                if (svc) {
+                    output = [svc.body];
+                    extra.http = { status: 200, host, target: svc.name };
+                    break;
+                }
+                if (!pub) {
+                    refused("192.168.65.254");
+                    extra.http = { status: 0, host };
+                    return isWget ? 1 : 7;
+                }
+                const r2 = h.request(pub.c, pub.containerPort, path);
+                if ("error" in r2) {
+                    refused("192.168.65.254");
+                    return isWget ? 1 : 7;
+                }
+                output = r2.body;
+                extra.http = { status: r2.status, host, target: pub.c.name };
+                break;
+            }
+            const local = host === "localhost" || host === "127.0.0.1";
+            const target = local ? c : offline ? undefined : h.resolve(c, host);
             if (!target) {
                 // On the default bridge network there's no DNS for container names
                 lines.push(err(name === "curl" ? `curl: (6) Could not resolve host: ${host}` : `wget: bad address '${host}'`));
@@ -284,7 +327,9 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
             const port = Number(portStr ?? (target.program?.kind === "server" ? 80 : 80));
             const res = h.request(target, port, path);
             if ("error" in res) {
-                lines.push(err(res.error === "reset" ? `curl: (56) Recv failure: Connection reset by peer` : `curl: (7) Failed to connect to ${host} port ${port} after 0 ms: Couldn't connect to server`));
+                // localhost inside a container is the container itself, not your laptop
+                if (isWget) lines.push(err(res.error === "reset" && !local ? "wget: error getting response: Connection reset by peer" : `wget: can't connect to remote host (${local ? "127.0.0.1" : h.ipFor(target, c)}): Connection refused`));
+                else lines.push(err(res.error === "reset" ? `curl: (56) Recv failure: Connection reset by peer` : `curl: (7) Failed to connect to ${host} port ${port} after 0 ms: Couldn't connect to server`));
                 extra.http = { status: 0, target: target.name, host };
                 return 7;
             }

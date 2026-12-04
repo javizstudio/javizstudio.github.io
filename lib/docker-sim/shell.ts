@@ -2,7 +2,7 @@
 
 import { tokenize } from "@/lib/k8s-sim";
 import { docker, type Line, type Out } from "./cli";
-import { ECR_HOST, type DockerHost } from "./engine";
+import { ECR_HOST, LAN_IP, type DockerHost } from "./engine";
 import { ecrExtra, ecsCli, kompose, logsCli } from "./aws";
 
 export type ExecResult = Out & { raw: string; tool: string; args: string[]; clear?: boolean; file?: string };
@@ -106,18 +106,23 @@ export class DockerShell {
             }
             case "curl": {
                 const url = rest.find((x) => !x.startsWith("-"));
-                const m = url ? /^(?:https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d+))?(\/.*)?$/.exec(url) : null;
+                const m = url ? new RegExp(`^(?:https?:\\/\\/)?(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|${LAN_IP.replace(/\./g, "\\.")})(?::(\\d+))?(\\/.*)?$`).exec(url) : null;
                 if (!url) return mk({ ok: false, lines: [err("curl: try 'curl --help' for more information")] }, "curl");
                 if (!m) return mk({ ok: false, lines: [err(`curl: (6) Could not resolve host: ${url.replace(/^https?:\/\//, "").split(/[/:]/)[0]}`), info("Containers are reached from your laptop through published ports: curl localhost:<host-port>")] }, "curl");
                 const port = Number(m[2] ?? 80);
-                const owner = h.portOwner(port);
-                if (!owner) return mk({ ok: false, lines: [err(`curl: (7) Failed to connect to localhost port ${port} after 0 ms: Couldn't connect to server`)], extra: { http: { status: 0, port } } }, "curl");
+                const from = m[1] === LAN_IP ? LAN_IP : "127.0.0.1";
+                const owner = h.portOwner(port, from);
+                // Something running on the laptop itself (not in Docker), e.g. npm run dev
+                const local = h.hostServices[port];
+                if (!owner && local) return mk({ lines: [out(local.body)], extra: { http: { status: 200, port, host: m[1], local: local.name, body: local.body } } }, "curl");
+                if (!owner) return mk({ ok: false, lines: [err(`curl: (7) Failed to connect to ${m[1]} port ${port} after 0 ms: Couldn't connect to server`)], extra: { http: { status: 0, port, host: m[1] } } }, "curl");
                 const r = h.request(owner.c, owner.containerPort, m[3] ?? "/");
                 if ("error" in r) {
                     return mk({ ok: false, lines: [err(r.error === "reset" ? "curl: (56) Recv failure: Connection reset by peer" : `curl: (7) Failed to connect to localhost port ${port} after 0 ms: Couldn't connect to server`)], extra: { http: { status: 0, port, container: owner.c.name, reset: r.error === "reset" } } }, "curl");
                 }
-                const head = rest.includes("-i") || rest.includes("-I") ? [out(`HTTP/1.1 ${r.status} ${r.status === 200 ? "OK" : "Not Found"}`), out("")] : [];
-                return mk({ ok: r.status < 400, lines: [...head, ...r.body.map(out)], extra: { http: { status: r.status, port, container: owner.c.name, body: r.body.join("\n") } } }, "curl");
+                const reason: Record<number, string> = { 200: "OK", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway" };
+                const head = rest.includes("-i") || rest.includes("-I") ? [out(`HTTP/1.1 ${r.status} ${reason[r.status] ?? ""}`.trimEnd()), ...Object.entries(r.headers ?? {}).map(([k, v]) => out(`${k}: ${v}`)), out("")] : [];
+                return mk({ ok: r.status < 400, lines: [...head, ...r.body.map(out)], extra: { http: { status: r.status, port, host: m[1], container: owner.c.name, body: r.body.join("\n"), headers: r.headers } } }, "curl");
             }
             case "ls": {
                 const dir = (rest.find((x) => !x.startsWith("-")) ?? "").replace(/^\.\/?/, "").replace(/\/$/, "");

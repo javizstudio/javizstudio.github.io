@@ -18,6 +18,7 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🏗", title: "Compose for real projects", summary: "${VARIABLES} and .env, docker compose config, override files for dev vs prod, profiles for optional tools, one-off jobs with compose run, scaling with port ranges." },
     { icon: "💽", title: "Disk & logs", summary: "Logs that fill the disk, log rotation with max-size and max-file, docker system df -v, pruning safely, docker diff and cp, and docker events." },
     { icon: "☁", title: "From Docker to AWS", summary: "Immutable tags and lifecycle policies in ECR, an ECS task definition, running on Fargate (and why an arm64 image fails there), and turning compose.yaml into Kubernetes YAML." },
+    { icon: "🛰", title: "Networking, part 2", summary: "Publishing only on 127.0.0.1, the host and none networks, reaching your laptop with host.docker.internal, a reverse proxy in front of replicas, and separate front and back networks." },
 ];
 
 export const RANKS = [
@@ -34,6 +35,7 @@ export const RANKS = [
     { from: 60, icon: "🏗", title: "Stack Architect" },
     { from: 65, icon: "💽", title: "Disk Detective" },
     { from: 70, icon: "☁", title: "Cloud Shipper" },
+    { from: 76, icon: "🛰", title: "Network Navigator" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -467,6 +469,41 @@ const DESCRIBE = (h: DockerHost) => `aws ecs describe-tasks --cluster captain --
 const setTaskImage = (tag: string) => (h: DockerHost) => h.writeFile("taskdef.json", (h.files["taskdef.json"] ?? TASKDEF_JSON).replace(/"image": "[^"]*"/, `"image": "${ECR}/myapp:${tag}"`));
 const tasksOf = (r?: ExecResult) => (r?.verb === "aws ecs describe-tasks" ? (r.extra.tasks as { status: string; revision: number; reason?: string }[] | undefined) : undefined);
 const tdImage = (h: DockerHost) => h.aws.taskDefs.myapp?.[h.aws.taskDefs.myapp.length - 1]?.doc.containerDefinitions?.[0]?.image as string | undefined;
+
+const LAN = "192.168.1.23";
+const RUN_PUBLIC = "docker run -d --name public -p 8092:80 nginx";
+const RUN_PRIVATE = "docker run -d --name private -p 127.0.0.1:8091:80 nginx";
+const NGINX_CONF = `# nginx as a reverse proxy: one port in front, the app replicas behind it
+server {
+    listen 80;
+    location / {
+        proxy_pass http://app:3000;
+        # Show which replica answered
+        add_header X-Upstream $upstream_addr always;
+    }
+}
+`;
+const PROXY_SVC = `  proxy:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app
+`;
+const addProxy = (h: DockerHost) => editCompose(h, "\nvolumes:\n", (t) => (t.includes("  proxy:\n") ? t : t.replace("\nvolumes:\n", `${PROXY_SVC}\nvolumes:\n`)));
+/** front: proxy and app. back: api, db and adminer. Only the app's side is reachable from the proxy. */
+const addNetworks = (h: DockerHost) => {
+    if (!(h.files["compose.yaml"] ?? "").includes("  proxy:\n")) addProxy(h);
+    let t = h.files["compose.yaml"]!;
+    if (/\nnetworks:\n/.test(t)) return;
+    const nets: Record<string, string> = { proxy: "front", app: "front", api: "back", db: "back", adminer: "back" };
+    for (const [svc, net] of Object.entries(nets)) t = t.replace(`\n  ${svc}:\n`, `\n  ${svc}:\n    networks:\n      - ${net}\n`);
+    t = t.replace("\nvolumes:\n", "\n# Two networks: the proxy can reach the app, but not the database\nnetworks:\n  front:\n  back:\n\nvolumes:\n");
+    h.writeFile("compose.yaml", t);
+};
+const upstreamOf = (r?: ExecResult) => (r?.tool === "curl" ? (http(r) as { headers?: Record<string, string> } | undefined)?.headers?.["X-Upstream"] : undefined);
 
 const COMPOSE_BUILD = (stack: string) =>
     stack.replace(
@@ -1947,6 +1984,134 @@ export const missions: Mission[] = [
             "Deployments, Services, a PVC and a Secret, all in k8s/ (see Files). The ideas are the same: images, ports, environment, volumes, secrets. Kubernetes adds replicas, rolling updates, probes and self-healing. That's EKS Captain's world. You're a Container Hero! 🎉",
         quiz: { question: "A compose service with ports becomes, in Kubernetes…", options: ["A Deployment and a Service", "A Pod only", "A Namespace"], answer: 0 },
         solve: ["kompose convert -o k8s/", "cat k8s/api-deployment.yaml"],
+    },
+
+    // ================= World 15: Networking, part 2 =================
+    {
+        id: "loopback",
+        world: 14,
+        icon: "🏠",
+        title: "Only on this machine",
+        story: `-p 8092:80 listens on every network interface of your laptop, so anyone on the office Wi-Fi can open ${LAN}:8092. For a dev database or an admin page, listen only on 127.0.0.1 (loopback): -p 127.0.0.1:8091:80.`,
+        goal: `Run nginx as public with -p 8092:80 and as private with -p 127.0.0.1:8091:80. Curl both on ${LAN} (your Wi-Fi address), then private on localhost.`,
+        hint: (h) => {
+            if (!ct(h, "public")) return RUN_PUBLIC;
+            if (!ct(h, "private")) return RUN_PRIVATE;
+            if (!h.memo.lanPublic) return `curl ${LAN}:8092`;
+            if (!h.memo.lanRefused) return `curl ${LAN}:8091`;
+            return "curl localhost:8091";
+        },
+        check: (h, r) => {
+            const x = http(r) as { status?: number; host?: string; port?: number } | undefined;
+            if (curlOk(r, "public") && x?.host === LAN) h.memo.lanPublic = true;
+            if (r?.tool === "curl" && x?.host === LAN && x.port === 8091 && x.status === 0) h.memo.lanRefused = true;
+            return !!h.memo.lanPublic && !!h.memo.lanRefused && curlOk(r, "private") && x?.host !== LAN;
+        },
+        learned:
+            "public answered on the Wi-Fi address, private only on localhost. docker ps shows 0.0.0.0:8092 vs 127.0.0.1:8091. On a server with a public IP, -p 5432:5432 puts your database on the internet, and Docker's rules skip ufw-style firewalls.",
+        quiz: { question: "-p 127.0.0.1:5432:5432 means the port can be reached…", options: ["Only from this machine", "From anywhere", "Only from other containers"], answer: 0 },
+        solve: [RUN_PUBLIC, RUN_PRIVATE, `curl ${LAN}:8092`, `curl ${LAN}:8091`, "curl localhost:8091"],
+    },
+    {
+        id: "hostnone",
+        world: 14,
+        icon: "🔌",
+        title: "Host and none",
+        story:
+            "Two special networks. --network host: the container shares the host's network, so nginx's port 80 is the host's port 80, no -p needed (on Docker Desktop, turn on host networking in Settings; on Linux it just works). --network none: no network at all, only the loopback.",
+        goal: "Run nginx as hostweb on the host network and curl localhost:80. Then list the interfaces of an alpine container on the none network.",
+        hint: (h) => {
+            if (!ct(h, "hostweb")) return "docker run -d --name hostweb --network host nginx";
+            if (!h.memo.hostCurl) return "curl localhost:80";
+            return "docker run --rm --network none alpine ip addr";
+        },
+        check: (h, r) => {
+            if (curlOk(r, "hostweb")) h.memo.hostCurl = true;
+            const ifs = h.memo.lastIfaces as { networks: string[]; ifaces: string[] } | undefined;
+            return !!h.memo.hostCurl && !!ifs && ifs.networks.includes("none") && ifs.ifaces.length === 1;
+        },
+        learned:
+            "hostweb answered on port 80 without any -p, and the none container only has lo. Host networking is fastest, but there's no isolation and ports can clash. none is for jobs that must not talk to anything, like processing untrusted files.",
+        quiz: { question: "With --network host, what does -p 8080:80 do?", options: ["Nothing: published ports are ignored", "Maps 8080 to 80", "Fails to start"], answer: 0 },
+        solve: ["docker run -d --name hostweb --network host nginx", "curl localhost:80", "docker run --rm --network none alpine ip addr"],
+    },
+    {
+        id: "hostinternal",
+        world: 14,
+        icon: "🪞",
+        title: "Back to the laptop",
+        story:
+            "You're running a payments mock on your laptop with npm run dev (port 4000), outside Docker. A container wants to call it. Inside a container, localhost is the container itself. Docker Desktop gives the laptop a name instead: host.docker.internal.",
+        goal: "curl localhost:4000 on the laptop, then try localhost:4000 and host.docker.internal:4000 from the client container.",
+        setup: (h) => {
+            h.hostServices[4000] = { name: "payments-mock", body: '{"service":"payments-mock","status":"ok","note":"running on your laptop, not in Docker"}' };
+            if (!ct(h, "client")) new DockerShell(h).exec("docker run -d --name client alpine sleep infinity");
+        },
+        hint: (h) => {
+            if (!h.memo.localCurl) return "curl localhost:4000";
+            if (!h.memo.ctLocalFail) return "docker exec client wget -qO- http://localhost:4000";
+            return "docker exec client wget -qO- http://host.docker.internal:4000";
+        },
+        check: (h, r) => {
+            if (r?.tool === "curl" && (http(r) as { local?: string } | undefined)?.local === "payments-mock") h.memo.localCurl = true;
+            if (r?.verb === "exec" && /localhost:4000/.test(r.raw) && !r.ok) h.memo.ctLocalFail = true;
+            return !!h.memo.localCurl && !!h.memo.ctLocalFail && r?.verb === "exec" && r.ok && (r.extra.http as { target?: string } | undefined)?.target === "payments-mock";
+        },
+        learned:
+            'localhost in the container refused: nothing listens on port 4000 inside it. host.docker.internal reached your laptop. On Linux, add it yourself with --add-host=host.docker.internal:host-gateway (compose: extra_hosts).',
+        quiz: { question: "Inside a container, localhost means…", options: ["The container itself", "Your laptop", "The Docker daemon"], answer: 0 },
+        solve: ["curl localhost:4000", "docker exec client wget -qO- http://localhost:4000", "docker exec client wget -qO- http://host.docker.internal:4000"],
+    },
+    {
+        id: "proxy",
+        world: 14,
+        icon: "🔀",
+        title: "A reverse proxy",
+        story:
+            "The app runs as 3 replicas, each on its own port. Users want one address. Put nginx in front: it listens on 8080 and passes each request to app:3000, where Docker's DNS returns all three replicas. nginx.conf (in Files) also adds an X-Upstream header showing which replica answered.",
+        goal: "Add the proxy service, bring the stack up with --scale app=3, and curl -i localhost:8080 until X-Upstream shows two different replicas.",
+        files: { "nginx.conf": NGINX_CONF },
+        fix: { label: "✏️ Add the proxy service for me", file: "compose.yaml", apply: addProxy },
+        hint: (h) => {
+            if (!/  proxy:\n/.test(h.files["compose.yaml"] ?? "")) return "Add a proxy service (nginx:alpine, ports 8080:80, ./nginx.conf mounted at /etc/nginx/conf.d/default.conf) to compose.yaml (or use the button below), Save.";
+            if (!isRunning(h, "project-proxy-1") || !isRunning(h, "project-app-3")) return "docker compose up -d --scale app=3";
+            return "curl -i localhost:8080";
+        },
+        check: (h, r) => {
+            const up = upstreamOf(r);
+            if (up && curlOk(r, "project-proxy-1")) h.memo.upstreams = [...new Set([...(h.memo.upstreams ?? []), up])];
+            return (h.memo.upstreams?.length ?? 0) >= 2;
+        },
+        learned:
+            "One port, three replicas, taking turns (round robin). nginx looks app up once, when it starts: after scaling, restart the proxy (docker compose restart proxy) or use its resolver setting. Traefik and Caddy watch Docker and update by themselves.",
+        quiz: { question: "Why put a reverse proxy in front of replicas?", options: ["One address, with traffic spread across them", "It makes the image smaller", "Replicas can't publish ports"], answer: 0 },
+        solve: [addProxy, "docker compose up -d --scale app=3", "curl -i localhost:8080", "curl -i localhost:8080"],
+    },
+    {
+        id: "segment",
+        world: 14,
+        icon: "🧱",
+        title: "Front and back networks",
+        story:
+            "Everything shares one network, so the proxy, which faces the internet, can reach the database directly. Split it: a front network for proxy and app, a back network for api, db and adminer. A container can only reach what shares a network with it.",
+        goal: "Give the services front and back networks, bring the stack up again (--scale app=3), check that the proxy can't find db, and that localhost:8080 still works.",
+        fix: { label: "✏️ Add the two networks for me", file: "compose.yaml", apply: addNetworks },
+        hint: (h) => {
+            if (!/\nnetworks:\n/.test(h.files["compose.yaml"] ?? "")) return "Add networks: front and back to compose.yaml, and a networks: list to each service (or use the button below), Save.";
+            if (!ct(h, "project-proxy-1")?.networks.includes("project_front")) return "docker compose up -d --scale app=3";
+            if (!h.memo.proxyNoDb) return "docker compose exec proxy wget -qO- http://db:5432";
+            return "curl localhost:8080";
+        },
+        check: (h, r) => {
+            if (r?.verb === "compose exec" && /\bdb\b/.test(r.raw) && r.lines.some((l) => /bad address 'db'/.test(l.text))) h.memo.proxyNoDb = true;
+            const proxy = ct(h, "project-proxy-1");
+            const db = ct(h, "project-db-1");
+            return !!h.memo.proxyNoDb && !!proxy?.networks.includes("project_front") && !!db && !db.networks.includes("project_front") && curlOk(r, "project-proxy-1");
+        },
+        learned:
+            "bad address 'db': from the proxy, the database doesn't exist. The site still works through front. If the proxy is ever broken into, the database is one hop further away. Kubernetes does the same with NetworkPolicies, and AWS with security groups.",
+        quiz: { question: "Two containers share no network. Can one reach the other by name?", options: ["No", "Yes, through the default bridge", "Only with -p"], answer: 0 },
+        solve: [addNetworks, "docker compose up -d --scale app=3", "docker compose exec proxy wget -qO- http://db:5432", "curl localhost:8080"],
     },
 ];
 

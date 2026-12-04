@@ -5,6 +5,7 @@ import { parseYaml, stringifyYaml } from "@/lib/k8s-sim";
 import { build } from "./build";
 import type { Container, DockerHost, Mount } from "./engine";
 import { statusOf, type Line, type Out } from "./cli";
+import { portLabel } from "./engine";
 import { containerExec } from "./inside";
 
 const out = (text: string): Line => ({ kind: "out", text });
@@ -33,6 +34,8 @@ type Service = {
     init?: boolean;
     stopTimeout?: number;
     logging?: { driver?: string; options?: Record<string, string> };
+    /** networks: [front, back] (none listed = the project's default network) */
+    networks: string[];
     user?: string;
     workdir?: string;
     raw: any;
@@ -64,7 +67,7 @@ const healthTest = (t: unknown): string | undefined => {
     return undefined;
 };
 
-type Project = { services: Service[]; volumes: string[]; secrets?: Record<string, string>; error?: string; file: string; files?: string[]; doc?: any; warnings?: string[]; inactive?: string[] };
+type Project = { services: Service[]; volumes: string[]; networks?: string[]; secrets?: Record<string, string>; error?: string; file: string; files?: string[]; doc?: any; warnings?: string[]; inactive?: string[] };
 
 /** Variables for ${…} in compose files: the .env file next to compose.yaml (this laptop's shell has none set) */
 export function dotEnv(h: DockerHost): Record<string, string> {
@@ -159,6 +162,7 @@ function loadProject(h: DockerHost, fileArgs: string[] = [], profiles: string[] 
             replicas: Number(def.deploy?.replicas ?? 1),
             memoryMi: memMi(def.mem_limit ?? def.deploy?.resources?.limits?.memory),
             init: def.init === true || def.init === "true",
+            networks: Array.isArray(def.networks) ? def.networks.map(String) : Object.keys(def.networks ?? {}),
             logging: def.logging ? { driver: def.logging.driver, options: Object.fromEntries(Object.entries<any>(def.logging.options ?? {}).map(([k, v]) => [k, String(v)])) } : undefined,
             stopTimeout: def.stop_grace_period !== undefined ? seconds(def.stop_grace_period, 10) : undefined,
             secrets: (def.secrets ?? []).map((x: any) => String(typeof x === "object" ? x.source : x)),
@@ -174,8 +178,10 @@ function loadProject(h: DockerHost, fileArgs: string[] = [], profiles: string[] 
         if (!v?.file) return { services: [], volumes: [], file: name, error: `secret "${k}" must declare either \`file\` or \`environment\`: invalid compose project` };
         secrets[k] = String(v.file).replace(/^\.\//, "");
     }
+    const networks = Object.keys(doc.networks ?? {});
+    for (const s of services) for (const n of s.networks) if (n !== "default" && !networks.includes(n)) return { services: [], volumes: [], file: name, error: `service "${s.name}" refers to undefined network ${n}: invalid compose project` };
     for (const s of services) for (const x of s.secrets) if (!secrets[x]) return { services: [], volumes: [], file: name, error: `service "${s.name}" refers to undefined secret ${x}: invalid compose project` };
-    return { services, volumes: Object.keys(doc.volumes ?? {}), secrets, file: name, files, doc, warnings, inactive };
+    return { services, volumes: Object.keys(doc.volumes ?? {}), networks, secrets, file: name, files, doc, warnings, inactive };
 }
 
 const projectContainers = (h: DockerHost) => h.containers.filter((c) => c.labels["com.docker.compose.project"] === PROJECT);
@@ -199,6 +205,14 @@ function ordered(services: Service[]): Service[] {
     };
     for (const s of services) visit(s, new Set());
     return done;
+}
+
+/** The Docker networks a service's containers join */
+const netsOf = (s: Service) => (s.networks.length ? s.networks.map((n) => `${PROJECT}_${n}`) : [`${PROJECT}_default`]);
+function ensureNetwork(h: DockerHost, name: string): boolean {
+    if (h.networks.some((n) => n.name === name)) return false;
+    h.networks.push({ name, id: h.hex(12), driver: "bridge", subnet: `172.${18 + h.networks.filter((n) => n.driver === "bridge").length}.0.0/16`, created: h.now });
+    return true;
 }
 
 function makeContainer(h: DockerHost, s: Service, index: number, imageId: string, imageRef: string, project: Project): Container | string {
@@ -229,9 +243,10 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         if (text === undefined) return `env file /Users/captain/project/${f.replace(/^\.\//, "")} not found: stat /Users/captain/project/${f.replace(/^\.\//, "")}: no such file or directory`;
         for (const l of text.split("\n").map((x) => x.trim())) if (l && !l.startsWith("#") && l.includes("=")) env.unshift(l);
     }
-    const ports: { host: number; container: number }[] = [];
+    const ports: { host: number; container: number; ip?: string }[] = [];
     for (const p of s.ports) {
         const parts = p.replace(/\/tcp$/, "").replace(/^["']|["']$/g, "").split(":");
+        const ip = parts.length === 3 && parts[0] !== "0.0.0.0" ? parts[0] : undefined;
         const hostPart = parts[parts.length - 2] ?? parts[0];
         // A range ("3006-3008:3000") gives each replica the next free port
         const range = /^(\d+)-(\d+)$/.exec(hostPart);
@@ -240,7 +255,7 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
             host = Number(range[1]) + index - 1;
             if (host > Number(range[2])) return `Bind for 0.0.0.0:${range[1]}-${range[2]} failed: no free port left in the range for ${PROJECT}-${s.name}-${index}`;
         }
-        ports.push({ host, container: Number(parts[parts.length - 1]) });
+        ports.push({ host, container: Number(parts[parts.length - 1]), ...(ip ? { ip } : {}) });
     }
     const hc = s.healthcheck ?? (img.config.Healthcheck ? { test: img.config.Healthcheck.Test.slice(1).join(" "), interval: img.config.Healthcheck.Interval ?? 30, retries: img.config.Healthcheck.Retries ?? 3 } : undefined);
     return {
@@ -262,7 +277,7 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         workdir: s.workdir ?? img.config.WorkingDir ?? "/",
         fs: {},
         logs: [],
-        networks: [`${PROJECT}_default`],
+        networks: netsOf(s),
         ips: {},
         restartCount: 0,
         autoRemove: false,
@@ -340,7 +355,7 @@ function composeCommand(h: DockerHost, tokens: string[]): Out {
             made.name = `${PROJECT}-${s.name}-run-${h.hex(12)}`;
             made.labels["com.docker.compose.oneoff"] = "True";
             made.restart = "no";
-            if (!h.networks.some((n) => n.name === `${PROJECT}_default`)) h.networks.push({ name: `${PROJECT}_default`, id: h.hex(12), driver: "bridge", subnet: "172.30.0.0/16", created: h.now });
+            for (const n of netsOf(s)) ensureNetwork(h, n);
             h.containers.push(made);
             const p = h.start(made);
             if (p) return { ...res, ok: false, lines: [...lines, err(`Error response from daemon: ${p}`)] };
@@ -393,11 +408,7 @@ function composeCommand(h: DockerHost, tokens: string[]): Out {
             }
             if (sub === "build") return { ...res, lines: [...progress.map(out)] };
             // Network and volumes
-            const net = `${PROJECT}_default`;
-            if (!h.networks.some((n) => n.name === net)) {
-                h.networks.push({ name: net, id: h.hex(12), driver: "bridge", subnet: `172.${18 + h.networks.filter((n) => n.driver === "bridge").length}.0.0/16`, created: h.now });
-                progress.push(` ✔ Network ${net}  Created`);
-            }
+            for (const net of [...new Set(want.flatMap(netsOf))]) if (ensureNetwork(h, net)) progress.push(` ✔ Network ${net}  Created`);
             for (const v of project.volumes) {
                 const vn = `${PROJECT}_${v}`;
                 if (!h.volumes.some((x) => x.name === vn)) {
@@ -467,7 +478,7 @@ function composeCommand(h: DockerHost, tokens: string[]): Out {
             const list = projectContainers(h).filter((c) => has("-a") || has("--all") || c.state === "running" || c.state === "restarting");
             const rows = list.map((c) => {
                 const st = statusOf(h, c);
-                return [c.name, c.imageRef, `"${c.cmd.join(" ").slice(0, 18)}…"`, c.labels["com.docker.compose.service"], st, c.state === "running" ? c.ports.map((p) => `0.0.0.0:${p.host}->${p.container}/tcp`).join(", ") : ""];
+                return [c.name, c.imageRef, `"${c.cmd.join(" ").slice(0, 18)}…"`, c.labels["com.docker.compose.service"], st, c.state === "running" ? c.ports.map(portLabel).join(", ") : ""];
             });
             return { ...res, lines: tableLines([["NAME", "IMAGE", "COMMAND", "SERVICE", "STATUS", "PORTS"], ...rows]) };
         }
@@ -515,10 +526,11 @@ function composeCommand(h: DockerHost, tokens: string[]): Out {
                 h.remove(c);
                 lines.push(out(` ✔ Container ${c.name}  Removed`));
             }
-            const net = `${PROJECT}_default`;
-            if (h.networks.some((n) => n.name === net)) {
-                h.networks = h.networks.filter((n) => n.name !== net);
-                lines.push(out(` ✔ Network ${net}  Removed`));
+            // The project's networks: default, plus any declared in networks:
+            for (const n of h.networks.filter((x) => !x.builtin && x.name.startsWith(`${PROJECT}_`))) {
+                if (h.containers.some((c) => c.networks.includes(n.name) && c.state === "running")) continue;
+                h.networks = h.networks.filter((x) => x !== n);
+                lines.push(out(` ✔ Network ${n.name}  Removed`));
             }
             if (has("-v") || has("--volumes")) {
                 for (const v of h.volumes.filter((x) => x.labels["com.docker.compose.project"] === PROJECT)) lines.push(out(` ✔ Volume ${v.name}  Removed`));

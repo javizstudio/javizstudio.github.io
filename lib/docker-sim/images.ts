@@ -40,7 +40,7 @@ const PASSWD = "root:x:0:0:root:/root:/bin/sh\n";
 const debian = (n: number): Layer => ({ id: "a2318d6c47ec", size: 74.8 * MB + n, createdBy: "/bin/sh -c #(nop) ADD file:6b16f0ef in / ", files: { "/etc/os-release": DEBIAN_OS, "/etc/passwd": PASSWD } });
 const alpineBase: Layer = { id: "43c4264eed91", size: 7.8 * MB, createdBy: "/bin/sh -c #(nop) ADD file:5758b97d in / ", files: { "/etc/os-release": ALPINE_OS, "/etc/passwd": PASSWD } };
 const DEBIAN_BINS = ["sh", "bash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apt-get", "mkdir", "rm", "touch", "tar", "df", "du"];
-const ALPINE_BINS = ["sh", "ash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apk", "wget", "mkdir", "rm", "touch", "tar", "df", "du", "adduser", "addgroup"];
+const ALPINE_BINS = ["sh", "ash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apk", "wget", "mkdir", "rm", "touch", "tar", "df", "du", "ip", "adduser", "addgroup"];
 
 const NGINX_HTML = `<!DOCTYPE html>
 <html>

@@ -20,6 +20,12 @@ export type Image = {
     pushedAt?: number;
 };
 
+/** The laptop's address on the office Wi-Fi: other people reach published ports there */
+export const LAN_IP = "192.168.1.23";
+/** Where a published port can be reached from: 127.0.0.1 only from this machine */
+export const reachable = (p: { ip?: string }, from: string) => !p.ip || p.ip === "0.0.0.0" || p.ip === from || (from === "localhost" && p.ip === "127.0.0.1");
+export const portLabel = (p: { host: number; container: number; ip?: string }) => `${p.ip ?? "0.0.0.0"}:${p.host}->${p.container}/tcp`;
+
 /** This laptop is a Mac with an Apple chip */
 export const HOST_PLATFORM = "linux/arm64";
 /** Official images are multi-platform. Your own builds are only for the machine that built them, unless you ask for more. */
@@ -33,7 +39,7 @@ export type Mount = { type: "volume" | "bind"; source: string; target: string; r
 
 export type Program =
     | { kind: "exit"; code: number; output: string[]; stderr?: boolean; after: number }
-    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api" | "php"; port: number; message?: string; memMi: number; /** Bytes of log written every tick (a chatty app) */ logRate?: number; readyAfter: number; growMi?: number; db?: string; /** The app has a SIGTERM handler (process.on("SIGTERM")) */ sigterm?: boolean; sigtermLog?: string }
+    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api" | "php"; port: number; message?: string; memMi: number; /** nginx proxy_pass: the containers it found at start, the port, and whether it adds X-Upstream */ proxy?: { host: string; port: number; ids: string[]; header: boolean }; /** Bytes of log written every tick (a chatty app) */ logRate?: number; readyAfter: number; growMi?: number; db?: string; /** The app has a SIGTERM handler (process.on("SIGTERM")) */ sigterm?: boolean; sigtermLog?: string }
     | { kind: "forever"; memMi?: number };
 
 export type Container = {
@@ -48,7 +54,8 @@ export type Container = {
     created: number;
     startedAt?: number;
     finishedAt?: number;
-    ports: { host: number; container: number }[];
+    /** Published ports. ip is where it listens on the laptop (127.0.0.1 = only this machine; none = every interface) */
+    ports: { host: number; container: number; ip?: string }[];
     env: string[];
     mounts: Mount[];
     restart: "no" | "always" | "on-failure" | "unless-stopped";
@@ -118,6 +125,8 @@ export class DockerHost {
     ecrRepos: string[] = [];
     /** The pretend AWS account: ECR repository settings, ECS task definitions and tasks (CloudWatch logs come from the tasks) */
     aws: AwsState = { repos: {}, taskDefs: {}, tasks: [], clusters: ["captain"] };
+    /** Programs running on the laptop itself, outside Docker (port → what answers) */
+    hostServices: Record<number, { name: string; body: string }> = {};
     /** What happened, for docker events */
     events: { t: number; type: "container" | "image" | "volume" | "network"; action: string; id: string; attrs: Record<string, string> }[] = [];
     /** BuildKit cache mounts (RUN --mount=type=cache,target=…): target → what's stored there, kept between builds */
@@ -487,11 +496,20 @@ export class DockerHost {
     }
 
     /** Ask a running container's app for a page. Used by curl on the host and inside containers. */
-    request(c: Container, port: number, path: string, quiet = false): { status: number; body: string[] } | { error: string } {
+    request(c: Container, port: number, path: string, quiet = false): { status: number; body: string[]; headers?: Record<string, string> } | { error: string } {
         const p = c.program;
         if (c.state !== "running" || !p) return { error: "refused" };
         if (p.kind !== "server" || p.port !== port) return { error: "reset" };
         if (this.now - (c.startedAt ?? 0) < p.readyAfter) return { error: "refused" };
+        if (p.app === "nginx" && p.proxy) {
+            // A reverse proxy: pass the request on to one of the upstream containers
+            const up = this.nextUpstream(c, p.proxy);
+            const r = up ? this.request(up, p.proxy.port, path, quiet) : { error: "refused" };
+            const addr = up ? `${this.ipFor(up, c)}:${p.proxy.port}` : "";
+            if (!quiet) this.log(c, `172.17.0.1 - - [${stamp(this.now)}] "GET ${path} HTTP/1.1" ${"error" in r ? 502 : r.status} - "-" "curl/8.7.1" upstream=${addr || "-"}`);
+            if ("error" in r) return { status: 502, body: ["<html>", "<head><title>502 Bad Gateway</title></head>", "<body>", "<center><h1>502 Bad Gateway</h1></center>", "<hr><center>nginx/1.27.2</center>", "</body>", "</html>"], headers: { Server: "nginx/1.27.2" } };
+            return { ...r, headers: { Server: "nginx/1.27.2", ...(p.proxy.header ? { "X-Upstream": addr } : {}) } };
+        }
         if (p.app === "nginx") {
             const file = path === "/" || path.endsWith("/") ? `${path}index.html` : path;
             const html = this.readFile(c, `/usr/share/nginx/html${file}`);
@@ -527,13 +545,30 @@ export class DockerHost {
         return again;
     }
 
-    portOwner(hostPort: number): { c: Container; containerPort: number } | undefined {
+    /** Who answers on the laptop's port: a published port reachable from `from`, or a container using the host's network */
+    portOwner(hostPort: number, from = "127.0.0.1"): { c: Container; containerPort: number } | undefined {
         for (const c of this.containers) {
             if (c.state !== "running") continue;
-            const p = c.ports.find((x) => x.host === hostPort);
+            const p = c.ports.find((x) => x.host === hostPort && reachable(x, from));
             if (p) return { c, containerPort: p.container };
+            if (c.networks.includes("host") && c.program?.kind === "server" && c.program.port === hostPort) return { c, containerPort: hostPort };
         }
         return undefined;
+    }
+
+    /** The address a container has on a network it shares with another */
+    ipFor(target: Container, from: Container): string {
+        const net = target.networks.find((n) => from.networks.includes(n) && n !== "host" && n !== "none") ?? target.networks[0];
+        return target.ips[net] ?? "";
+    }
+
+    /** nginx proxy_pass: the next upstream, round robin over the ones nginx found at start that still run */
+    nextUpstream(c: Container, proxy: { ids: string[] }): Container | undefined {
+        const alive = proxy.ids.map((id) => this.containers.find((x) => x.id === id && x.state === "running")).filter((x): x is Container => !!x);
+        if (!alive.length) return undefined;
+        const k = `rr:${c.id}`;
+        this.memo[k] = ((this.memo[k] as number | undefined) ?? -1) + 1;
+        return alive[(this.memo[k] as number) % alive.length];
     }
 }
 
@@ -594,11 +629,25 @@ export function runProgram(h: DockerHost, c: Container): Program {
     switch (bin) {
         case "/hello":
             return { kind: "exit", code: 0, output: HELLO.split("\n"), after: TICK_SECONDS };
-        case "nginx":
+        case "nginx": {
+            // A site config with proxy_pass makes nginx a reverse proxy. It looks the name up once, when it starts.
+            const conf = h.readFile(c, "/etc/nginx/conf.d/default.conf") ?? "";
+            const pass = /proxy_pass\s+https?:\/\/([\w.-]+)(?::(\d+))?/.exec(conf);
+            let proxy: Extract<Program, { kind: "server" }>["proxy"];
+            if (pass) {
+                const name = pass[1];
+                const ids = h.containers.filter((o) => o !== c && o.state === "running" && (o.name === name || o.labels["com.docker.compose.service"] === name) && o.networks.some((n) => n !== "bridge" && n !== "host" && c.networks.includes(n))).map((o) => o.id);
+                if (!ids.length) {
+                    const line = conf.split("\n").findIndex((l) => l.includes("proxy_pass")) + 1;
+                    return { kind: "exit", code: 1, stderr: true, after: TICK_SECONDS, output: ["/docker-entrypoint.sh: Configuration complete; ready for start up", `2025/01/06 09:00:00 [emerg] 1#1: host not found in upstream "${name}${pass[2] ? ":" + pass[2] : ""}" in /etc/nginx/conf.d/default.conf:${line}`, `nginx: [emerg] host not found in upstream "${name}${pass[2] ? ":" + pass[2] : ""}" in /etc/nginx/conf.d/default.conf:${line}`] };
+                }
+                proxy = { host: name, port: Number(pass[2] ?? 80), ids, header: /add_header\s+X-Upstream\s+\$upstream_addr/i.test(conf) };
+            }
             h.log(c, "/docker-entrypoint.sh: Configuration complete; ready for start up");
             h.log(c, "2025/01/06 09:00:00 [notice] 1#1: nginx/1.27.2");
             h.log(c, "2025/01/06 09:00:00 [notice] 1#1: start worker processes");
-            return { kind: "server", app: "nginx", port: 80, memMi: 8, readyAfter: 0 };
+            return { kind: "server", app: "nginx", port: 80, memMi: 8, readyAfter: 0, proxy };
+        }
         case "redis-server":
             h.log(c, "1:M 06 Jan 2025 09:00:00.000 * Ready to accept connections tcp");
             return { kind: "server", app: "redis", port: 6379, memMi: 12, readyAfter: 0 };
