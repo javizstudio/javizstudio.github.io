@@ -1,6 +1,6 @@
 // Missions for Docker Captain. They run on the offline engine in lib/docker-sim.
 
-import { DockerShell, platformsOf, type DockerHost, type ExecResult, type Image } from "@/lib/docker-sim";
+import { DockerShell, platformsOf, type Container, type DockerHost, type ExecResult, type Image } from "@/lib/docker-sim";
 import type { SimMission, SimWorld } from "../components/sim";
 
 export const WORLDS: readonly SimWorld[] = [
@@ -15,6 +15,8 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🧱", title: "Better builds", summary: "Build arguments vs environment variables, cache mounts, CPU architectures (arm64 vs amd64), multi-platform images with buildx, distroless images." },
     { icon: "🔐", title: "Security", summary: "Secrets that leak into image history, build secrets, read-only containers with dropped capabilities, the Docker socket, secrets as files instead of environment variables." },
     { icon: "🛑", title: "Processes & shutdown", summary: "PID 1, shell form vs exec form, why docker stop can take 10 seconds (exit 137), --init, and graceful shutdown with a SIGTERM handler." },
+    { icon: "🏗", title: "Compose for real projects", summary: "${VARIABLES} and .env, docker compose config, override files for dev vs prod, profiles for optional tools, one-off jobs with compose run, scaling with port ranges." },
+    { icon: "💽", title: "Disk & logs", summary: "Logs that fill the disk, log rotation with max-size and max-file, docker system df -v, pruning safely, docker diff and cp, and docker events." },
 ];
 
 export const RANKS = [
@@ -28,6 +30,8 @@ export const RANKS = [
     { from: 45, icon: "🧱", title: "Build Engineer" },
     { from: 50, icon: "🔐", title: "Security Officer" },
     { from: 55, icon: "🛑", title: "Process Wrangler" },
+    { from: 60, icon: "🏗", title: "Stack Architect" },
+    { from: 65, icon: "💽", title: "Disk Detective" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -379,6 +383,46 @@ const envOfName = (h: DockerHost, name: string) => {
     const c = h.containers.find((x) => x.name === name);
     return c ? Object.entries(h.envOf(c)).map(([k, v]) => `${k}=${v}`) : [];
 };
+
+/** Edit compose.yaml: apply `fn` to it, starting from the World 10 file if the expected text isn't there */
+const editCompose = (h: DockerHost, needle: string, fn: (text: string) => string) => {
+    const cur = h.files["compose.yaml"] ?? "";
+    h.writeFile("compose.yaml", fn(cur.includes(needle) ? cur : COMPOSE_SECRETS()));
+};
+const useApiPortVar = (h: DockerHost) => editCompose(h, '"3005:3000"', (t) => t.replace('"3005:3000"', '"${API_PORT:-3005}:3000"'));
+const ADMINER = `  adminer:
+    image: adminer
+    ports:
+      - "8089:8080"
+    profiles:          # only started with --profile debug
+      - debug
+`;
+const addAdminer = (h: DockerHost) => editCompose(h, "\nvolumes:\n", (t) => (t.includes("adminer:") ? t : t.replace("\nvolumes:\n", `${ADMINER}\nvolumes:\n`)));
+const usePortRange = (h: DockerHost) => editCompose(h, '"3006:3000"', (t) => t.replace('"3006:3000"', '"3006-3008:3000"'));
+const COMPOSE_OVERRIDE = `# docker compose reads this file automatically (when you don't pass -f),
+# and merges it into compose.yaml. Settings for your laptop only.
+services:
+  app:
+    environment:
+      APP_VERSION: local
+`;
+const configOf = (r?: ExecResult) => (r?.verb === "compose config" ? (r.extra.config as { services?: Record<string, { ports?: string[] }> } | undefined) : undefined);
+const runOf = (r?: ExecResult) => (r?.verb === "compose run" ? (r.extra.run as { service?: string; code?: number; removed?: boolean } | undefined) : undefined);
+
+const DU = "docker run --rm -v /var/lib/docker:/var/lib/docker alpine du -sh /var/lib/docker/containers/*";
+const RUN_CHATTY_ROTATED = "docker run -d --name chatty --log-opt max-size=10m --log-opt max-file=3 captain/chatty:1.0";
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+const duOf = (h: DockerHost, name: string) => {
+    const c = ct(h, name);
+    return c ? (h.memo.lastDu?.sizes?.[c.id] as number | undefined) : undefined;
+};
+const HOTFIX_JS = `const express = require("express");
+const app = express();
+// HOTFIX 02:13 by on-call: skip the version lookup, it was timing out
+app.get("/", (req, res) => res.send("Hello from Captain's app (hotfix)"));
+app.listen(3000);
+`;
 
 const COMPOSE_BUILD = (stack: string) =>
     stack.replace(
@@ -1494,6 +1538,248 @@ export const missions: Mission[] = [
             "Exit 0 in about a second, and the log says why. Kubernetes does the same dance: SIGTERM, then terminationGracePeriodSeconds (30 s) before SIGKILL. In compose, stop_grace_period sets the wait (docker stop -t for one container).",
         quiz: { question: "What should an app do when it gets SIGTERM?", options: ["Finish current work, close connections, exit", "Ignore it", "Restart itself"], answer: 0 },
         solve: [(h) => void h.writeFile("server.js", SERVER_JS_GRACEFUL), "docker build -t myapp:3.0 .", "docker run -d --name graceful -p 3017:3000 myapp:3.0", "docker stop graceful", "docker logs graceful"],
+    },
+
+    // ================= World 12: Compose for real projects =================
+    {
+        id: "envvars",
+        world: 11,
+        icon: "💲",
+        title: "Variables",
+        story:
+            'compose.yaml can use ${VARIABLES}, filled in from a .env file next to it (now in Files). "${API_PORT:-3005}:3000" uses 3005 unless API_PORT is set. docker compose config shows the file the way compose really reads it.',
+        goal: "Use ${API_PORT:-3005} for the API's port, check it with docker compose config, bring the stack up, and curl localhost:3027.",
+        files: { ".env": "# Values for ${…} in compose.yaml (keep secrets out of Git)\nAPI_PORT=3027\n" },
+        fix: { label: "✏️ Use the variable for me", file: "compose.yaml", apply: useApiPortVar },
+        hint: (h) => {
+            if (!/\$\{API_PORT/.test(h.files["compose.yaml"] ?? "")) return 'Change the API\'s port to "${API_PORT:-3005}:3000" in compose.yaml (or use the button below), Save. Then: docker compose config';
+            if (!h.memo.sawConfigPort) return "docker compose config";
+            if (!h.portOwner(3027)) return "docker compose up -d";
+            return "curl localhost:3027";
+        },
+        check: (h, r) => {
+            if (configOf(r)?.services?.api?.ports?.some((p) => String(p).startsWith("3027:"))) h.memo.sawConfigPort = true;
+            return !!h.memo.sawConfigPort && curlOk(r, "project-api-1") && http(r)?.port === 3027;
+        },
+        learned:
+            "config showed 3027:3000: the variable came from .env. Use this for anything that changes between machines (ports, tags, hostnames). A variable that isn't set gives a warning and an empty value, and ${NAME:?message} stops with an error instead.",
+        quiz: { question: "Where does compose look for ${API_PORT}?", options: ["Your shell's environment, then .env", "Only in the Dockerfile", "In the image"], answer: 0 },
+        solve: [useApiPortVar, "docker compose config", "docker compose up -d", "curl localhost:3027"],
+    },
+    {
+        id: "override",
+        world: 11,
+        icon: "🧩",
+        title: "Override files",
+        story:
+            "compose.override.yaml (in Files) sets APP_VERSION=local for the app. Compose reads it automatically and merges it in. Production runs compose.yaml alone, by naming the file with -f.",
+        goal: "Bring the stack up with --build and curl localhost:3006 (v local). Then run docker compose -f compose.yaml up -d and curl again.",
+        files: { "compose.override.yaml": COMPOSE_OVERRIDE },
+        hint: (h) => {
+            const local = envOfName(h, "project-app-1").includes("APP_VERSION=local");
+            if (!h.memo.sawLocal) return local ? "curl localhost:3006" : "docker compose up -d --build";
+            return local ? "docker compose -f compose.yaml up -d" : "curl localhost:3006";
+        },
+        check: (h, r) => {
+            const body = http(r)?.body ?? "";
+            if (curlOk(r, "project-app-1") && body.includes("vlocal")) h.memo.sawLocal = true;
+            return !!h.memo.sawLocal && curlOk(r, "project-app-1") && body.includes("vdev");
+        },
+        learned:
+            "With the override: v local. With -f compose.yaml only: v dev (the image's default). Mappings like environment are merged, lists like ports are combined. Typical overrides add bind mounts of your code, debug ports and dev settings.",
+        quiz: { question: "docker compose -f compose.yaml up -d ignores…", options: ["compose.override.yaml", "compose.yaml", ".dockerignore"], answer: 0 },
+        solve: ["docker compose up -d --build", "curl localhost:3006", "docker compose -f compose.yaml up -d", "curl localhost:3006"],
+    },
+    {
+        id: "profiles",
+        world: 11,
+        icon: "🎛",
+        title: "Profiles",
+        story:
+            "Adminer is a web page for looking inside databases: handy when debugging, not something to run every day. A service with profiles: only starts when you ask for one of its profiles.",
+        goal: "Add an adminer service with the debug profile, see that up -d doesn't start it, then start it with --profile debug and curl localhost:8089.",
+        fix: { label: "✏️ Add the adminer service for me", file: "compose.yaml", apply: addAdminer },
+        hint: (h) => {
+            if (!/adminer:/.test(h.files["compose.yaml"] ?? "")) return "Add an adminer service (image: adminer, ports 8089:8080, profiles: [debug]) to compose.yaml (or use the button below), Save. Then: docker compose up -d";
+            if (!h.memo.upNoAdminer) return "docker compose up -d";
+            if (!isRunning(h, "project-adminer-1")) return "docker compose --profile debug up -d";
+            return "curl localhost:8089";
+        },
+        check: (h, r) => {
+            if (r?.verb === "compose up" && r.ok && /adminer:/.test(h.files["compose.yaml"] ?? "") && !ct(h, "project-adminer-1")) h.memo.upNoAdminer = true;
+            return !!h.memo.upNoAdminer && curlOk(r, "project-adminer-1");
+        },
+        learned: "Plain up -d skipped adminer; --profile debug started it. COMPOSE_PROFILES=debug in .env does the same. Profiles keep one compose.yaml for everything: tools, test runners, seed data.",
+        quiz: { question: "A service has profiles: [debug]. docker compose up -d…", options: ["Doesn't start it", "Starts it", "Fails"], answer: 0 },
+        solve: [addAdminer, "docker compose up -d", "docker compose --profile debug up -d", "curl localhost:8089"],
+    },
+    {
+        id: "migrate",
+        world: 11,
+        icon: "🗃",
+        title: "One-off jobs",
+        story:
+            "The next API release needs a new column in the notes table. Schema changes run once, before the release, as a one-off container: docker compose run uses a service's image, settings and network, but runs your command instead.",
+        goal: "Run the migration with docker compose run --rm api notes-api migrate, then check the notes table with psql.",
+        hint: (h) => (h.memo.migrated ? `docker compose exec db psql -U postgres -c "SELECT * FROM notes"` : "docker compose run --rm api notes-api migrate"),
+        check: (h, r) => {
+            const run = runOf(r);
+            if (run?.service === "api" && run.code === 0 && run.removed) h.memo.migrated = true;
+            const sql = r?.verb === "compose exec" ? (r.extra.sql as { ok?: boolean; table?: string } | undefined) : undefined;
+            return !!h.memo.migrated && !!sql?.ok && sql.table === "notes" && r!.lines.some((l) => /\bdone\b/.test(l.text)) && !h.containers.some((c) => c.labels["com.docker.compose.oneoff"]);
+        },
+        learned:
+            "The job got the API's environment, secret and network, printed its output, exited 0, and --rm removed it. The notes table now has a done column. CI pipelines run migrations like this before deploying the new version.",
+        quiz: { question: "What does docker compose run --rm api … create?", options: ["A one-off container from the api service, removed after", "A new api replica", "A new image"], answer: 0 },
+        solve: ["docker compose run --rm api notes-api migrate", `docker compose exec db psql -U postgres -c "SELECT * FROM notes"`],
+    },
+    {
+        id: "scale",
+        world: 11,
+        icon: "📈",
+        title: "Scale out",
+        story: "Run three copies of the app with --scale app=3. They can't all have host port 3006. Give the app a port range instead, so each copy gets the next port.",
+        goal: 'Try --scale app=3, change the app\'s port to "3006-3008:3000", scale again, and curl localhost:3008.',
+        fix: { label: "✏️ Use a port range for me", file: "compose.yaml", apply: usePortRange },
+        hint: (h) => {
+            if (!h.memo.scaleFailed && !/3006-3008/.test(h.files["compose.yaml"] ?? "")) return "docker compose up -d --scale app=3";
+            if (!/3006-3008/.test(h.files["compose.yaml"] ?? "")) return 'Change the app\'s port to "3006-3008:3000" in compose.yaml (or use the button below), Save.';
+            if (!isRunning(h, "project-app-3")) return "docker compose up -d --scale app=3";
+            return "curl localhost:3008";
+        },
+        check: (h, r) => {
+            if (r?.verb === "compose up" && !r.ok && r.lines.some((l) => /port is already allocated/.test(l.text))) h.memo.scaleFailed = true;
+            return ["project-app-1", "project-app-2", "project-app-3"].every((n) => isRunning(h, n)) && curlOk(r, "project-app-3");
+        },
+        learned:
+            '"port is already allocated" for app-2, then three copies on 3006, 3007 and 3008. Real setups usually publish no port on the copies and put a load balancer or reverse proxy (nginx, Traefik) in front. That\'s what Kubernetes Services do for you.',
+        quiz: { question: "Why did --scale app=3 fail at first?", options: ["Each copy tried to publish host port 3006", "Docker allows only one copy", "The image was too big"], answer: 0 },
+        solve: ["docker compose up -d --scale app=3", usePortRange, "docker compose up -d --scale app=3", "curl localhost:3008"],
+    },
+
+    // ================= World 13: Disk & logs =================
+    {
+        id: "biglog",
+        world: 12,
+        icon: "📜",
+        title: "Who filled the disk?",
+        story:
+            "Docker Desktop says its disk is almost full, but docker system df doesn't add up: it doesn't count container logs. Each container's log is a file in Docker's own folder, /var/lib/docker/containers/<container ID>/. Mount that folder into a throwaway alpine container and measure it.",
+        goal: "List the log folders' sizes with du (see the hint), find the container with the huge one, and look at its last 5 log lines.",
+        setup: (h) => {
+            if (!ct(h, "chatty")) new DockerShell(h).exec("docker run -d --name chatty captain/chatty:1.0");
+            const c = ct(h, "chatty");
+            if (c) c.logBytes = 9.4 * GB;
+        },
+        hint: (h) => ((duOf(h, "chatty") ?? 0) >= GB ? "docker logs --tail 5 chatty   (the folder name is the container ID; docker ps shows its first 12 characters)" : DU),
+        check: (h, r) => (duOf(h, "chatty") ?? 0) >= GB && r?.verb === "logs" && r.extra?.container === "chatty",
+        learned:
+            "9.4G of DEBUG lines from chatty. By default the json-file log driver keeps everything, forever, until the container is removed. A chatty app (or a crash loop) can fill a disk in days.",
+        quiz: { question: "Does docker system df include container logs?", options: ["No, they're files under /var/lib/docker/containers", "Yes, under Containers", "Yes, under Build Cache"], answer: 0 },
+        solve: [DU, "docker logs --tail 5 chatty"],
+    },
+    {
+        id: "rotate",
+        world: 12,
+        icon: "♻",
+        title: "Rotate the logs",
+        story:
+            "Removing the container deletes its log. Run it again with log rotation: --log-opt max-size=10m --log-opt max-file=3 keeps at most three 10 MB files. Give it a few seconds to write, then measure again.",
+        goal: "Remove chatty, run it again with max-size=10m and max-file=3, and check its log size with du.",
+        hint: (h) => {
+            const c = ct(h, "chatty");
+            if (c && !c.logOpts?.["max-size"]) return "docker rm -f chatty";
+            if (!c) return RUN_CHATTY_ROTATED;
+            return DU;
+        },
+        check: (h) => {
+            const c = ct(h, "chatty");
+            const size = duOf(h, "chatty");
+            return !!c?.logOpts?.["max-size"] && isRunning(h, "chatty") && size !== undefined && size > 10 * MB && size <= 31 * MB;
+        },
+        learned:
+            "It keeps writing, but the log stays under 30 MB: Docker rotates the file and deletes the oldest. Set it once for every container in Docker's daemon.json (log-opts), use the local log driver (it rotates by default), or in compose: logging: options: max-size: 10m.",
+        quiz: { question: "max-size=10m with max-file=3 keeps at most…", options: ["About 30 MB of logs per container", "10 MB in total for all containers", "3 log lines"], answer: 0 },
+        solve: ["docker rm -f chatty", RUN_CHATTY_ROTATED, { waitFor: (h) => (ct(h, "chatty")?.logBytes ?? 0) > 20 * MB }, DU],
+    },
+    {
+        id: "prunesafe",
+        world: 12,
+        icon: "🧽",
+        title: "Clean up, keep the data",
+        story:
+            "Time to free space without losing anything important. docker system df -v shows every image, container, volume and the build cache. Then prune only what's safe: dangling images and the build cache. docker system prune -a --volumes would also delete unused named volumes.",
+        goal: "Look at docker system df -v, then remove dangling images and the build cache, keeping project_pgdata.",
+        hint: (h) => {
+            if (!h.memo.sawDfV) return "docker system df -v";
+            const used = new Set(h.containers.map((c) => c.imageId));
+            if (h.images.some((i) => !i.tags.length && !used.has(i.id))) return "docker image prune -f";
+            if (Object.keys(h.buildCache).length) return "docker builder prune -f";
+            return "docker system df";
+        },
+        check: (h, r) => {
+            if (r?.verb === "system-df" && r.extra?.verbose) h.memo.sawDfV = true;
+            const used = new Set(h.containers.map((c) => c.imageId));
+            return !!h.memo.sawDfV && !h.images.some((i) => !i.tags.length && !used.has(i.id)) && Object.keys(h.buildCache).length === 0 && h.volumes.some((v) => v.name === "project_pgdata");
+        },
+        learned:
+            "Dangling images (<none>) and build cache are always safe to delete: they come back with the next pull or build (just slower). Volumes hold data that doesn't come back. docker volume prune only removes anonymous volumes, unless you add -a.",
+        quiz: { question: "Which of these can lose your database?", options: ["docker system prune -a --volumes", "docker image prune -f", "docker builder prune -f"], answer: 0 },
+        solve: ["docker system df -v", "docker image prune -f", "docker builder prune -f"],
+    },
+    {
+        id: "diffcp",
+        world: 12,
+        icon: "🔍",
+        title: "What changed inside?",
+        story:
+            "At 2 a.m. someone fixed a bug by editing a file inside the running v21 container. That change lives only in v21's writable layer, and it's lost the next time the container is replaced. Find what changed and save the file to your project so it can go into Git.",
+        goal: "See what changed in v21 with docker diff, then copy the changed file to ./hotfix.js with docker cp.",
+        setup: (h) => {
+            if (!ct(h, "v21")) new DockerShell(h).exec("docker run -d --name v21 -p 3011:3000 myapp:2.1");
+            const c = ct(h, "v21");
+            if (c) {
+                c.fs["/app/server.js"] = HOTFIX_JS;
+                c.fs["/tmp/hotfix-notes.txt"] = "edited server.js in place, restart not needed\n";
+            }
+        },
+        hint: (h) => (h.memo.sawDiff ? "docker cp v21:/app/server.js ./hotfix.js" : "docker diff v21"),
+        check: (h, r) => {
+            if (r?.verb === "diff" && r.extra?.container === "v21") h.memo.sawDiff = true;
+            return !!h.memo.sawDiff && (h.files["hotfix.js"] ?? "").includes("HOTFIX");
+        },
+        learned:
+            "C /app/server.js (changed) and A /tmp/hotfix-notes.txt (added). hotfix.js is now in Files. The proper fix: put the change in the code, build a new image and deploy it. Containers should be cattle, not pets, and --read-only stops this from happening at all.",
+        quiz: { question: "A file edited inside a running container is kept…", options: ["Only until that container is removed", "In the image", "In the registry"], answer: 0 },
+        solve: ["docker diff v21", "docker cp v21:/app/server.js ./hotfix.js"],
+    },
+    {
+        id: "events",
+        world: 12,
+        icon: "🗓",
+        title: "What happened last night?",
+        story:
+            "The nightly report job, nightly, didn't produce a report. Its logs stop in the middle with no error. The Docker daemon records what happens to every container: created, started, killed, died. docker events can look back in time.",
+        goal: "Show the last 24 hours of events for nightly with docker events --since 24h --until now --filter container=nightly.",
+        setup: (h) => {
+            if (ct(h, "nightly")) return;
+            const img = h.imageByRef("captain/report:1.0") ?? h.pull("captain/report:1.0").image!;
+            const t0 = h.now - 7 * 3600;
+            const c: Container = { id: h.hex(64), name: "nightly", imageId: img.id, imageRef: "captain/report:1.0", cmd: ["report"], state: "exited", exitCode: 137, oomKilled: true, created: t0, startedAt: t0 + 1, finishedAt: t0 + 95, ports: [], env: [], mounts: [], restart: "no", memoryMi: 128, user: "root", workdir: "/app", fs: {}, logs: [{ t: t0 + 1, err: false, text: "building monthly report: loading 1.2 million rows into memory..." }], networks: ["bridge"], ips: {}, restartCount: 0, autoRemove: false, labels: {} };
+            h.containers.push(c);
+            const ev = (t: number, action: string, attrs: Record<string, string> = {}) => h.events.push({ t, type: "container", action, id: c.id, attrs: { image: c.imageRef, name: c.name, ...attrs } });
+            ev(t0, "create");
+            ev(t0 + 1, "start");
+            ev(t0 + 95, "oom");
+            ev(t0 + 95, "die", { exitCode: "137" });
+            h.events.sort((a, b) => a.t - b.t);
+        },
+        hint: "docker events --since 24h --until now --filter container=nightly",
+        check: (_h, r) => r?.verb === "events" && !!(r.extra.events as { action: string; name: string }[] | undefined)?.some((e) => e.action === "oom" && e.name === "nightly"),
+        learned:
+            "create, start, then oom and die with exitCode=137 a minute and a half later: the kernel killed it for going over its 128 MB limit, which is why the log just stops. docker inspect shows OOMKilled too. Monitoring tools read this same event stream.",
+        quiz: { question: "A container's log stops with no error. A good next step is…", options: ["docker events (or inspect) to see how it died", "docker system prune", "docker pull"], answer: 0 },
+        solve: ["docker events --since 24h --until now --filter container=nightly"],
     },
 ];
 

@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Commands run inside a container with `docker exec`: a small shell, files, psql and redis-cli.
 
-import { processesOf, type Container, type DockerHost } from "./engine";
+import { containerBytes, processesOf, type Container, type DockerHost } from "./engine";
+
+/** du -h style sizes: 9.4G, 31M, 12K */
+const duSize = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)}G` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)}M` : `${Math.max(4, Math.round(b / 1024))}K`);
 
 type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 const out = (text: string): Line => ({ kind: "out", text });
@@ -12,7 +15,7 @@ let dockerCli: ((h: DockerHost, tokens: string[]) => { lines: Line[]; ok: boolea
 export const setDockerCli = (f: typeof dockerCli) => void (dockerCli = f);
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 
-export type ExecExtra = { ps?: { pid: number; cmd: string }[]; wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
+export type ExecExtra = { du?: Record<string, number>; ps?: { pid: number; cmd: string }[]; wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
 
 function words(line: string): string[] {
     const outW: string[] = [];
@@ -172,6 +175,34 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
                     extra.wrote.push(abs(p));
                 }
             break;
+        case "du": {
+            // du -sh /var/lib/docker/containers/* (with Docker's own folder mounted in): one line per container
+            const paths = rest.filter((x) => !x.startsWith("-"));
+            const dockerDir = c.mounts.find((m) => m.source === "/var/lib/docker");
+            const sizes: Record<string, number> = {};
+            for (const p of paths.length ? paths : ["."]) {
+                const path = abs(p).replace(/\/$/, "");
+                if (dockerDir && (path === `${dockerDir.target}/containers/*` || path === `${dockerDir.target}/containers`)) {
+                    const each = h.containers.map((x) => ({ x, size: (x.logBytes ?? 0) + containerBytes(x) + 8 * 1024 }));
+                    if (path.endsWith("*")) for (const { x, size } of each) {
+                        output.push(`${duSize(size)}\t${dockerDir.target}/containers/${x.id}`);
+                        sizes[x.id] = size;
+                    }
+                    else output.push(`${duSize(each.reduce((n, e) => n + e.size, 0))}\t${path}`);
+                } else if (path.startsWith("/var/lib/docker") && !dockerDir) {
+                    lines.push(err(`du: cannot access '${p}': No such file or directory`));
+                    return 1;
+                } else {
+                    const st = h.storeFor(c, path + "/x");
+                    const prefix = st.key.replace(/x$/, "");
+                    const n = Object.entries(st.files).filter(([k]) => k.startsWith(prefix)).reduce((t, [, v]) => t + v.length, 0);
+                    output.push(`${duSize(n)}\t${path}`);
+                }
+            }
+            extra.du = sizes;
+            if (Object.keys(sizes).length) h.memo.lastDu = { sizes, at: h.now };
+            break;
+        }
         case "docker": {
             if (!c.mounts.some((m) => m.source === DOCKER_SOCKET) || !dockerCli) {
                 lines.push(err(`Cannot connect to the Docker daemon at unix://${DOCKER_SOCKET}. Is the docker daemon running?`));

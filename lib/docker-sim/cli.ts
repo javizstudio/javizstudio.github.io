@@ -2,7 +2,7 @@
 // The docker command line.
 
 import { build } from "./build";
-import { DockerHost, TICK_SECONDS, processesOf, type Container, type Image, type Mount } from "./engine";
+import { DockerHost, TICK_SECONDS, containerBytes, logPath, processesOf, volumeBytes, type Container, type Image, type Mount } from "./engine";
 import { DOCKER_SOCKET, containerExec, hasShell, setDockerCli } from "./inside";
 import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
@@ -87,7 +87,7 @@ function parse(tokens: string[], valueFlags: string[], stopAtPositional = false,
 const last = (a: Args, k: string) => a.flags[k]?.[a.flags[k].length - 1];
 const has = (a: Args, k: string) => k in a.flags;
 
-const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform", "cap-drop", "cap-add", "security-opt", "tmpfs", "stop-timeout"];
+const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform", "cap-drop", "cap-add", "security-opt", "tmpfs", "stop-timeout", "log-opt", "log-driver"];
 const RUN_ALIASES: Record<string, string> = { p: "publish", e: "env", v: "volume", m: "memory", u: "user", w: "workdir", d: "detach", i: "interactive", t: "tty", l: "label", net: "network", h: "hostname" };
 
 function parseMemory(v: string): number | undefined {
@@ -110,11 +110,11 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         const [verb = "", ...more] = rest;
         rest = more;
         const map: Record<string, Record<string, string>> = {
-            container: { ls: "ps", list: "ps", rm: "rm", prune: "container-prune", inspect: "inspect", logs: "logs", start: "start", stop: "stop", restart: "restart", run: "run", exec: "exec", kill: "kill", stats: "stats", port: "port", rename: "rename", cp: "cp", create: "create", top: "top" },
+            container: { ls: "ps", list: "ps", rm: "rm", prune: "container-prune", inspect: "inspect", logs: "logs", start: "start", stop: "stop", restart: "restart", run: "run", exec: "exec", kill: "kill", stats: "stats", port: "port", rename: "rename", cp: "cp", create: "create", top: "top", diff: "diff" },
             image: { ls: "images", list: "images", rm: "rmi", pull: "pull", prune: "image-prune", history: "history", inspect: "inspect", tag: "tag", build: "build", push: "push" },
             volume: { ls: "volume-ls", list: "volume-ls", create: "volume-create", rm: "volume-rm", remove: "volume-rm", inspect: "volume-inspect", prune: "volume-prune" },
             network: { ls: "network-ls", list: "network-ls", create: "network-create", rm: "network-rm", inspect: "network-inspect", connect: "network-connect", disconnect: "network-disconnect" },
-            system: { df: "system-df", prune: "system-prune", info: "info" },
+            system: { df: "system-df", prune: "system-prune", info: "info", events: "events" },
             buildx: { build: "build", imagetools: "imagetools" },
             builder: { prune: "builder-prune", build: "build" },
         };
@@ -230,8 +230,11 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 const used = new Set(h.containers.map((c) => c.imageId));
                 const gone = h.images.filter((i) => !used.has(i.id) && (i.tags.length === 0 || has(a, "all")));
                 if (gone.length) lines.push(out("Deleted Images:"), ...gone.flatMap((i) => [...i.tags.map((t) => out(`untagged: ${t}`)), out(`deleted: sha256:${i.id}`)]));
-                reclaimed += gone.reduce((n, i) => n + h.imageSize(i), 0);
                 h.images = h.images.filter((i) => !gone.includes(i));
+                // Only layers no remaining image uses are actually freed
+                const kept = new Set(h.images.flatMap((i) => i.layers.map((l) => l.id)));
+                const freed = new Map(gone.flatMap((i) => i.layers.filter((l) => !kept.has(l.id)).map((l) => [l.id, l.size] as const)));
+                reclaimed += [...freed.values()].reduce((n, x) => n + x, 0);
             }
             if (sub === "volume-prune") {
                 const used = new Set(h.containers.flatMap((c) => c.mounts.filter((m) => m.type === "volume").map((m) => m.source)));
@@ -389,9 +392,10 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 const [src, target, mode] = segs;
                 if (!target?.startsWith("/")) return fail(`docker: Error response from daemon: invalid volume specification: '${v}': invalid mount config for type "volume": invalid mount path: '${target ?? ""}' mount path must be absolute.`);
                 const isBind = src.startsWith(".") || src.startsWith("/") || src.startsWith("~");
-                if (src === DOCKER_SOCKET) {
+                if (src === DOCKER_SOCKET || src === "/var/lib/docker") {
+                    // Paths inside Docker Desktop's VM: the API socket, or Docker's own data folder
                     // The Docker daemon's API socket: whoever has it controls Docker on this machine
-                    mounts.push({ type: "bind", source: DOCKER_SOCKET, target, readOnly: mode === "ro" });
+                    mounts.push({ type: "bind", source: src, target, readOnly: mode === "ro" });
                 } else if (isBind) {
                     const rel = src.replace(/^\.\/?/, "").replace(/^\/Users\/captain\/project\/?/, "").replace(/\/$/, "");
                     if (src.startsWith("/") && !src.startsWith("/Users/captain/project")) return fail(`docker: Error response from daemon: invalid mount config: bind source path does not exist: ${src}\n(this practice laptop only shares the project folder: use ./something)`);
@@ -453,7 +457,11 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 securityOpt: a.flags["security-opt"] ?? [],
                 init: has(a, "init") && last(a, "init") !== "false",
                 stopTimeout: last(a, "stop-timeout") !== undefined ? Number(last(a, "stop-timeout")) : undefined,
+                logDriver: last(a, "log-driver"),
+                logOpts: a.flags["log-opt"] ? Object.fromEntries(a.flags["log-opt"].map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)])) : undefined,
             };
+            const badOpt = Object.keys(c.logOpts ?? {}).find((k) => !["max-size", "max-file", "compress", "labels", "tag", "mode"].includes(k));
+            if (badOpt) return fail(`docker: Error response from daemon: unknown log opt '${badOpt}' for json-file log driver.`);
             if (tty && shellOnly) c.labels["sim.shell"] = cmd.join(" ");
             // Health check: --health-cmd, or the image's HEALTHCHECK
             const hcmd = last(a, "health-cmd");
@@ -461,6 +469,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             if (hcmd) c.healthcheck = { test: hcmd, interval: secs(last(a, "health-interval")), retries: Number(last(a, "health-retries") ?? 3) };
             else if (img.config.Healthcheck && !has(a, "no-healthcheck")) c.healthcheck = { test: img.config.Healthcheck.Test.slice(1).join(" "), interval: img.config.Healthcheck.Interval ?? 30, retries: img.config.Healthcheck.Retries ?? 3 };
             h.containers.push(c);
+            h.event(c, "create");
             h.touch();
             res.extra = { container: c.name, id: c.id, image: ref, detached: has(a, "detach") };
             if (sub === "create") return { ...res, lines: [...lines, out(c.id)] };
@@ -592,6 +601,8 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                     res.ok = false;
                     continue;
                 }
+                // rm -f on a running container kills it first (SIGKILL, no grace period)
+                if (c.state === "running" || c.state === "restarting") h.stop(c, 137);
                 h.remove(c);
                 if (has(a, "volumes")) h.volumes = h.volumes.filter((v) => !(v.labels["sim.anonymous"] && c.mounts.some((m) => m.source === v.name)));
                 lines.push(out(ref));
@@ -706,20 +717,91 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             const used = new Set(h.containers.map((c) => c.imageId));
             const imgSize = h.images.reduce((n, i) => n + h.imageSize(i), 0);
             const unusedImg = h.images.filter((i) => !used.has(i.id)).reduce((n, i) => n + h.imageSize(i), 0);
-            const ctSize = h.containers.reduce((n, c) => n + Object.values(c.fs).reduce((s, v) => s + v.length, 0), 0);
-            const volSize = h.volumes.reduce((n, v) => n + Object.values(v.files).reduce((s, x) => s + x.length, 0), 0);
+            const ctSize = h.containers.reduce((n, c) => n + containerBytes(c), 0);
+            const stoppedSize = h.containers.filter((c) => c.state !== "running").reduce((n, c) => n + containerBytes(c), 0);
+            const volSize = h.volumes.reduce((n, v) => n + volumeBytes(v), 0);
             const cache = Object.values(h.buildCache).reduce((n, l) => n + l.size, 0);
             const usedVol = new Set(h.containers.flatMap((c) => c.mounts.map((m) => m.source)));
+            const unusedVol = h.volumes.filter((v) => !usedVol.has(v.name)).reduce((n, v) => n + volumeBytes(v), 0);
+            const pct = (a: number, b: number) => `${fmtSize(a)} (${b ? Math.round((a / b) * 100) : 0}%)`;
+            const summary = table([
+                ["TYPE", "TOTAL", "ACTIVE", "SIZE", "RECLAIMABLE"],
+                ["Images", String(h.images.length), String(used.size), fmtSize(imgSize), pct(unusedImg, imgSize)],
+                ["Containers", String(h.containers.length), String(h.containers.filter((c) => c.state === "running").length), fmtSize(ctSize), pct(stoppedSize, ctSize)],
+                ["Local Volumes", String(h.volumes.length), String(h.volumes.filter((v) => usedVol.has(v.name)).length), fmtSize(volSize), pct(unusedVol, volSize)],
+                ["Build Cache", String(Object.keys(h.buildCache).length), "0", fmtSize(cache), fmtSize(cache)],
+            ]);
+            if (!rest.includes("-v") && !rest.includes("--verbose")) return { ...res, lines: summary, extra: { verbose: false } };
+            // -v: one row per image, container, volume and cache entry
+            const layerUsers = new Map<string, number>();
+            for (const i of h.images) for (const l of i.layers) layerUsers.set(l.id, (layerUsers.get(l.id) ?? 0) + 1);
+            const imgRows = [...h.images].sort((x, y) => y.created - x.created).map((i) => {
+                const shared = i.layers.filter((l) => (layerUsers.get(l.id) ?? 0) > 1).reduce((n, l) => n + l.size, 0);
+                const t = i.tags[0] ?? "<none>:<none>";
+                return [t.slice(0, t.lastIndexOf(":")), t.slice(t.lastIndexOf(":") + 1), short(i.id), `${ago(h.now - i.created)} ago`, fmtSize(h.imageSize(i)), fmtSize(shared), fmtSize(h.imageSize(i) - shared), String(h.containers.filter((c) => c.imageId === i.id).length)];
+            });
+            const ctRows = h.containers.map((c) => [short(c.id), c.imageRef.length > 24 ? c.imageRef.slice(0, 23) + "…" : c.imageRef, String(c.mounts.filter((m) => m.type === "volume").length), fmtSize(containerBytes(c)), `${ago(h.now - c.created)} ago`, statusOf(h, c), c.name]);
+            const volRows = h.volumes.map((v) => [v.name.length > 30 ? v.name.slice(0, 29) + "…" : v.name, String(h.containers.filter((c) => c.mounts.some((m) => m.source === v.name)).length), fmtSize(volumeBytes(v))]);
+            const cacheRows = Object.entries(h.buildCache).slice(-8).map(([k, l]) => [k.slice(0, 12), l.createdBy.startsWith("RUN") ? "regular" : "source.local", fmtSize(l.size), "false"]);
             return {
                 ...res,
-                lines: table([
-                    ["TYPE", "TOTAL", "ACTIVE", "SIZE", "RECLAIMABLE"],
-                    ["Images", String(h.images.length), String(used.size), fmtSize(imgSize), `${fmtSize(unusedImg)} (${imgSize ? Math.round((unusedImg / imgSize) * 100) : 0}%)`],
-                    ["Containers", String(h.containers.length), String(h.containers.filter((c) => c.state === "running").length), fmtSize(ctSize), "0B"],
-                    ["Local Volumes", String(h.volumes.length), String(h.volumes.filter((v) => usedVol.has(v.name)).length), fmtSize(volSize), "0B"],
-                    ["Build Cache", String(Object.keys(h.buildCache).length), "0", fmtSize(cache), fmtSize(cache)],
-                ]),
+                lines: [
+                    out("Images space usage:"), out(""), ...table([["REPOSITORY", "TAG", "IMAGE ID", "CREATED", "SIZE", "SHARED SIZE", "UNIQUE SIZE", "CONTAINERS"], ...imgRows]), out(""),
+                    out("Containers space usage:"), out(""), ...table([["CONTAINER ID", "IMAGE", "LOCAL VOLUMES", "SIZE", "CREATED", "STATUS", "NAMES"], ...ctRows]), out(""),
+                    out("Local Volumes space usage:"), out(""), ...table([["VOLUME NAME", "LINKS", "SIZE"], ...volRows]), out(""),
+                    out("Build cache usage: " + fmtSize(cache)), out(""), ...(cacheRows.length ? table([["CACHE ID", "CACHE TYPE", "SIZE", "SHARED"], ...cacheRows]) : []),
+                    info("Container logs aren't counted here: they live in /var/lib/docker/containers/<id>/."),
+                ],
+                extra: { verbose: true },
             };
+        }
+
+        case "diff": {
+            // Changes in the container's writable layer: A added, C changed, D deleted
+            const c = findC(rest[0]);
+            if (!c) return noSuch(rest[0] ?? "");
+            const img = h.images.find((i) => i.id === c.imageId);
+            const base = img ? h.imageFiles(img) : {};
+            const rows = new Map<string, string>();
+            for (const [p, v] of Object.entries(c.fs)) {
+                if (p.startsWith("/.sim/")) continue;
+                rows.set(p, v === "\u0000deleted" ? "D" : p in base ? "C" : "A");
+                // the folders on the way were changed too
+                const parts = p.split("/").slice(1, -1);
+                for (let i = 1; i <= parts.length; i++) {
+                    const dir = "/" + parts.slice(0, i).join("/");
+                    if (!rows.has(dir)) rows.set(dir, "C");
+                }
+            }
+            const lines2 = [...rows.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([p, k]) => out(`${k} ${p}`));
+            return { ...res, lines: lines2, extra: { container: c.name, changes: Object.fromEntries(rows) } };
+        }
+
+        case "events": {
+            // docker events streams forever; with --until it stops. Here it always prints what happened so far.
+            const a = parse(rest, ["since", "until", "filter", "format"], false, { f: "filter" });
+            const when = (v: string | undefined, d: number) => {
+                if (!v) return d;
+                if (v === "now") return h.now;
+                const m = /^(\d+)(s|m|h)$/.exec(v);
+                if (m) return h.now - Number(m[1]) * (m[2] === "h" ? 3600 : m[2] === "m" ? 60 : 1);
+                const t = Date.parse(v);
+                return Number.isNaN(t) ? d : (t - Date.UTC(2025, 0, 6, 9, 0, 0)) / 1000;
+            };
+            const since = when(last(a, "since"), last(a, "until") ? 0 : h.now);
+            const until = when(last(a, "until"), h.now);
+            let list = h.events.filter((e) => e.t >= since && e.t <= until);
+            for (const f of a.flags.filter ?? []) {
+                const [k, v] = [f.slice(0, f.indexOf("=")), f.slice(f.indexOf("=") + 1)];
+                if (k === "container") list = list.filter((e) => e.attrs.name === v || e.id.startsWith(v));
+                else if (k === "event") list = list.filter((e) => e.action === v);
+                else if (k === "image") list = list.filter((e) => e.attrs.image === v || e.attrs.image.startsWith(v + ":"));
+                else if (k === "type") list = list.filter((e) => e.type === v);
+            }
+            const stamp = (t: number) => new Date(Date.UTC(2025, 0, 6, 9, 0, 0) + t * 1000).toISOString().replace(/\.\d+Z$/, ".000000000Z");
+            const shown = list.map((e) => out(`${stamp(e.t)} ${e.type} ${e.action} ${e.id} (${Object.entries(e.attrs).map(([k, v]) => `${k}=${v}`).join(", ")})`));
+            if (!last(a, "until")) shown.push(info(last(a, "since") ? "(docker events keeps waiting for new events until Ctrl+C. Add --until now to stop.)" : "(docker events only shows new events, and keeps waiting. To look back, add --since 1h --until now.)"));
+            return { ...res, lines: shown, extra: { events: list.map((e) => ({ action: e.action, name: e.attrs.name })) } };
         }
 
         case "volume-create": {
@@ -896,9 +978,10 @@ function inspectContainer(h: DockerHost, c: Container) {
         Args: c.cmd.slice(1),
         State: { Status: c.state, Running: c.state === "running", Restarting: c.state === "restarting", OOMKilled: c.oomKilled, ExitCode: c.exitCode, ...(c.health ? { Health: { Status: c.health.status, FailingStreak: c.health.failingStreak, Log: c.health.log.map((l) => ({ Output: l })) } } : {}) },
         Image: `sha256:${c.imageId}`,
+        LogPath: logPath(c),
         Name: `/${c.name}`,
         RestartCount: c.restartCount,
-        HostConfig: { RestartPolicy: { Name: c.restart }, Init: !!c.init, ReadonlyRootfs: !!c.readOnlyRoot, CapDrop: c.capDrop?.length ? c.capDrop : null, CapAdd: c.capAdd?.length ? c.capAdd : null, SecurityOpt: c.securityOpt?.length ? c.securityOpt : null, Tmpfs: c.tmpfs?.length ? Object.fromEntries(c.tmpfs.map((t) => [t, ""])) : null, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
+        HostConfig: { RestartPolicy: { Name: c.restart }, Init: !!c.init, LogConfig: { Type: c.logDriver ?? "json-file", Config: c.logOpts ?? {} }, ReadonlyRootfs: !!c.readOnlyRoot, CapDrop: c.capDrop?.length ? c.capDrop : null, CapAdd: c.capAdd?.length ? c.capAdd : null, SecurityOpt: c.securityOpt?.length ? c.securityOpt : null, Tmpfs: c.tmpfs?.length ? Object.fromEntries(c.tmpfs.map((t) => [t, ""])) : null, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
         Mounts: c.mounts.map((m) => ({ Type: m.type, Name: m.type === "volume" ? m.source : undefined, Source: m.type === "volume" ? `/var/lib/docker/volumes/${m.source}/_data` : m.source.startsWith("/") ? m.source : `/Users/captain/project/${m.source}`, Destination: m.target, RW: !m.readOnly })),
         Config: { Hostname: c.id.slice(0, 12), User: c.user === "root" ? "" : c.user, Env: Object.entries(h.envOf(c)).map(([k, v]) => `${k}=${v}`), Cmd: c.cmd, Image: c.imageRef, WorkingDir: c.workdir },
         NetworkSettings: { IPAddress: c.ips.bridge ?? "", Networks: Object.fromEntries(c.networks.map((n) => [n, { IPAddress: c.ips[n] ?? "" }])) },

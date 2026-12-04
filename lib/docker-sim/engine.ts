@@ -30,7 +30,7 @@ export type Mount = { type: "volume" | "bind"; source: string; target: string; r
 
 export type Program =
     | { kind: "exit"; code: number; output: string[]; stderr?: boolean; after: number }
-    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api"; port: number; message?: string; memMi: number; readyAfter: number; growMi?: number; db?: string; /** The app has a SIGTERM handler (process.on("SIGTERM")) */ sigterm?: boolean; sigtermLog?: string }
+    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api" | "php"; port: number; message?: string; memMi: number; /** Bytes of log written every tick (a chatty app) */ logRate?: number; readyAfter: number; growMi?: number; db?: string; /** The app has a SIGTERM handler (process.on("SIGTERM")) */ sigterm?: boolean; sigtermLog?: string }
     | { kind: "forever"; memMi?: number };
 
 export type Container = {
@@ -76,6 +76,11 @@ export type Container = {
     init?: boolean;
     /** Seconds docker stop waits after SIGTERM before SIGKILL (--stop-timeout, compose stop_grace_period) */
     stopTimeout?: number;
+    /** Size of the container's json-file log on disk (logs[] only keeps the last lines) */
+    logBytes?: number;
+    /** --log-opt max-size=10m --log-opt max-file=3 */
+    logOpts?: Record<string, string>;
+    logDriver?: string;
     /** Health check, from the image (HEALTHCHECK), docker run --health-cmd or compose */
     healthcheck?: { test: string; interval: number; retries: number; startPeriod?: number };
     health?: { status: "starting" | "healthy" | "unhealthy"; failingStreak: number; lastCheck?: number; log: string[] };
@@ -108,6 +113,8 @@ export class DockerHost {
     logins: string[] = [];
     /** ECR repositories that exist */
     ecrRepos: string[] = [];
+    /** What happened, for docker events */
+    events: { t: number; type: "container" | "image" | "volume" | "network"; action: string; id: string; attrs: Record<string, string> }[] = [];
     /** BuildKit cache mounts (RUN --mount=type=cache,target=…): target → what's stored there, kept between builds */
     cacheMounts: Record<string, string[]> = {};
     version = 0;
@@ -278,6 +285,21 @@ export class DockerHost {
     log(c: Container, text: string, err = false) {
         for (const t of text.split("\n")) c.logs.push({ t: this.now, err, text: t });
         if (c.logs.length > 400) c.logs.splice(0, c.logs.length - 400);
+        // The json-file driver stores each line with a timestamp and the stream name
+        this.growLog(c, text.length + 80);
+    }
+
+    /** Add to the log file on disk, keeping it under max-size × max-file when rotation is set */
+    growLog(c: Container, bytes: number) {
+        c.logBytes = (c.logBytes ?? 0) + bytes;
+        const cap = logCap(c);
+        if (cap !== undefined && c.logBytes > cap) c.logBytes = cap * 0.8 + ((c.logBytes - cap * 0.8) % (cap * 0.2));
+    }
+
+    /** Record something docker events will show */
+    event(c: Container, action: string, attrs: Record<string, string> = {}) {
+        this.events.push({ t: this.now, type: "container", action, id: c.id, attrs: { image: c.imageRef, name: c.name, ...attrs } });
+        if (this.events.length > 2000) this.events.splice(0, this.events.length - 2000);
     }
 
     /** Start (or restart) the container's main process. Returns an error message when it can't start. */
@@ -308,6 +330,7 @@ export class DockerHost {
         if (!c.networks.length) c.networks = ["bridge"];
         for (const n of c.networks) if (!c.ips[n] && n !== "host" && n !== "none") c.ips[n] = this.nextIp(n);
         c.state = "running";
+        this.event(c, "start");
         c.startedAt = this.now;
         c.exitAt = undefined;
         c.oomKilled = false;
@@ -332,6 +355,9 @@ export class DockerHost {
 
     stop(c: Container, code = 0) {
         if (c.state !== "running" && c.state !== "restarting" && c.state !== "paused") return;
+        if (code === 137) this.event(c, "kill", { signal: "9" });
+        this.event(c, "die", { exitCode: String(code) });
+        this.event(c, "stop");
         c.state = "exited";
         c.exitCode = code;
         c.finishedAt = this.now;
@@ -366,6 +392,7 @@ export class DockerHost {
         }
         const o = this.stopOutcome(c, timeout);
         const p = c.program;
+        this.event(c, "kill", { signal: "15" });
         if (o.why === "graceful" && p?.kind === "server" && p.sigterm && p.sigtermLog) this.log(c, p.sigtermLog);
         for (let t = 0; t + TICK_SECONDS <= o.seconds; t += TICK_SECONDS) this.tick();
         if (c.state === "running") this.stop(c, o.code);
@@ -373,6 +400,7 @@ export class DockerHost {
     }
 
     remove(c: Container) {
+        if (this.containers.includes(c)) this.event(c, "destroy");
         this.containers = this.containers.filter((x) => x !== c);
         this.touch();
     }
@@ -382,6 +410,8 @@ export class DockerHost {
         this.now += TICK_SECONDS;
         for (const c of [...this.containers]) {
             if (c.state === "running" && c.exitAt !== undefined && this.now >= c.exitAt) {
+                if (c.oomKilled) this.event(c, "oom");
+                this.event(c, "die", { exitCode: String(c.exitCode) });
                 c.state = "exited";
                 c.finishedAt = this.now;
                 c.exitAt = undefined;
@@ -400,6 +430,10 @@ export class DockerHost {
             } else if (c.state === "running") {
                 // A leaking app grows until it hits its memory limit
                 const p = c.program;
+                if (p?.kind === "server" && p.logRate) {
+                    this.log(c, `DEBUG ${stamp(this.now).slice(12, 20)} cache lookup key=user:${Math.floor(this.rng() * 90000) + 10000} hit=false took=0.${Math.floor(this.rng() * 90) + 10}ms`);
+                    this.growLog(c, p.logRate);
+                }
                 if (p?.kind === "server" && p.growMi) {
                     p.memMi += p.growMi;
                     if (c.memoryMi !== undefined && p.memMi > c.memoryMi && c.exitAt === undefined) {
@@ -467,7 +501,7 @@ export class DockerHost {
             if (!quiet) this.log(c, `GET ${path} 200`);
             return { status: 200, body: [`{"status":"connected","database":"${p.message}","notes":${notes}}`] };
         }
-        if (p.app === "node" || p.app === "python") {
+        if (p.app === "node" || p.app === "python" || p.app === "php") {
             if (!quiet) this.log(c, `GET ${path} 200`);
             return { status: 200, body: [p.message ?? "OK"] };
         }
@@ -498,11 +532,18 @@ export class DockerHost {
     }
 }
 
+/** Entrypoint scripts of official images that set things up, then exec "$@" (the real command) */
+const WRAPPERS = ["/docker-entrypoint.sh", "docker-entrypoint.sh", "entrypoint.sh", "docker-php-entrypoint"];
+const unwrap = (cmd: string[]) => {
+    let i = 0;
+    while (i < cmd.length - 1 && WRAPPERS.includes(cmd[i])) i++;
+    return cmd.slice(i);
+};
+
 export const programName = (cmd: string[]): string | undefined => {
-    let w = cmd[0];
+    const w = WRAPPERS.includes(cmd[0]) ? unwrap(cmd)[0] : cmd[0];
     if (!w) return undefined;
-    if (w === "/docker-entrypoint.sh" || w === "docker-entrypoint.sh") w = cmd[1] ?? w;
-    return w?.startsWith("-") ? undefined : w;
+    return w.startsWith("-") ? undefined : w;
 };
 
 const stamp = (now: number) => {
@@ -539,8 +580,8 @@ To try something more ambitious, you can run an Ubuntu container with:
 /** Work out what the container's command does. */
 export function runProgram(h: DockerHost, c: Container): Program {
     let cmd = [...c.cmd];
-    if (cmd[0] === "/docker-entrypoint.sh" || cmd[0] === "docker-entrypoint.sh") {
-        cmd = cmd.slice(1);
+    if (WRAPPERS.includes(cmd[0])) {
+        cmd = cmd.length > 1 ? unwrap(cmd) : cmd.slice(1);
         if (cmd[0]?.startsWith("-")) cmd = [programForImage(h, c), ...cmd];
     }
     const [bin, ...args] = cmd;
@@ -628,11 +669,33 @@ export function runProgram(h: DockerHost, c: Container): Program {
                 tables.notes = { cols: ["text"], rows: [] };
                 store.files[store.key] = JSON.stringify(tables);
             }
+            // notes-api migrate: a one-off job that updates the database schema, then exits
+            if (args[0] === "migrate") {
+                const out = ["notes-api 1.0 migrate", `Connected to postgres at ${host}:5432`, "  001_create_notes        already applied"];
+                if (!tables.notes.cols.includes("done")) {
+                    tables.notes.cols.push("done");
+                    for (const r of tables.notes.rows) r.push("false");
+                    store.files[store.key] = JSON.stringify(tables);
+                    out.push("  002_add_done_column     applied");
+                } else out.push("  002_add_done_column     already applied");
+                out.push("Migrations complete.");
+                return { kind: "exit", code: 0, output: out, after: TICK_SECONDS };
+            }
             h.log(c, "notes-api 1.0 starting");
             h.log(c, `Connected to postgres at ${host}:5432`);
             h.log(c, "Listening on :3000");
             return { kind: "server", app: "api", port: 3000, memMi: 48, readyAfter: 0, db: db.id, message: host };
         }
+        case "php": {
+            // Adminer: a database admin page in one PHP file
+            const port = Number(/:(\d+)$/.exec(args[1] ?? "")?.[1] ?? 8080);
+            h.log(c, `[Wed Jan  8 09:00:00 2025] PHP 8.3.13 Development Server (http://[::]:${port}) started`);
+            return { kind: "server", app: "php", port, memMi: 20, readyAfter: 0, message: "Adminer 4.8.1 · Log in · System: PostgreSQL · Server: db · Username: postgres" };
+        }
+        case "chatty":
+            // Logs every request at DEBUG level: about 25 MB of log every few seconds
+            h.log(c, "chatty 1.0 listening on :3000 (LOG_LEVEL=debug)");
+            return { kind: "server", app: "node", port: 3000, memMi: 40, readyAfter: 0, message: "OK", logRate: 25 * SIZES.MB, sigterm: true };
         case "report":
             h.log(c, "building monthly report: loading 1.2 million rows into memory...");
             return { kind: "server", app: "node", port: 3000, memMi: 300, readyAfter: 0, message: "report ready" };
@@ -731,7 +794,7 @@ function nodeApp(h: DockerHost, c: Container, fileArg: string): Program {
 export function processesOf(c: Container): { pid: number; cmd: string }[] {
     let cmd = [...c.cmd];
     // The official images' entrypoint scripts end with exec "$@": the command replaces the script as PID 1
-    if (cmd[0] === "/docker-entrypoint.sh" || cmd[0] === "docker-entrypoint.sh") cmd = cmd.slice(1);
+    if (WRAPPERS.includes(cmd[0])) cmd = unwrap(cmd);
     const list: { pid: number; cmd: string }[] = [];
     if (c.init) list.push({ pid: 1, cmd: `/sbin/docker-init -- ${c.cmd.join(" ")}` });
     const shellForm = ["sh", "/bin/sh", "bash", "/bin/bash", "ash"].includes(cmd[0]) && cmd[1] === "-c" && !/^\s*exec\s/.test(cmd.slice(2).join(" "));
@@ -743,6 +806,25 @@ export function processesOf(c: Container): { pid: number; cmd: string }[] {
 }
 
 export const MiB = SIZES.MB;
+
+/** "10m" → bytes */
+export function parseBytes(v: string | undefined): number | undefined {
+    const m = /^(\d+(?:\.\d+)?)([kmg])?b?$/i.exec(v ?? "");
+    if (!m) return undefined;
+    const u = (m[2] ?? "").toLowerCase();
+    return Number(m[1]) * (u === "g" ? 1024 ** 3 : u === "m" ? 1024 ** 2 : u === "k" ? 1024 : 1);
+}
+/** The most a rotated log can take: max-size × max-file (no limit without max-size) */
+export const logCap = (c: Container) => {
+    const size = parseBytes(c.logOpts?.["max-size"]);
+    return size === undefined ? undefined : size * Math.max(1, Number(c.logOpts?.["max-file"] ?? 1));
+};
+/** Where Docker keeps the container's log */
+export const logPath = (c: Container) => `/var/lib/docker/containers/${c.id}/${c.id}-json.log`;
+/** How big a volume is on disk (Postgres data directories are about 47 MB once initialised) */
+export const volumeBytes = (v: Volume) => Object.values(v.files).reduce((n, x) => n + x.length, 0) + ("PG_VERSION" in v.files ? 47.3 * SIZES.MB : 0) + (v.labels["sim.bytes"] ? Number(v.labels["sim.bytes"]) : 0);
+/** A container's own disk use: its writable layer plus its log */
+export const containerBytes = (c: Container) => Object.values(c.fs).reduce((n, x) => n + x.length, 0);
 
 /** NAME from the environment, or the contents of the file NAME_FILE points to (how /run/secrets is used) */
 export function secretOf(h: DockerHost, c: Container, name: string): string | undefined {

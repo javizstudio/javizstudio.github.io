@@ -39,8 +39,8 @@ const ALPINE_OS = 'NAME="Alpine Linux"\nID=alpine\nVERSION_ID=3.20.3\nPRETTY_NAM
 const PASSWD = "root:x:0:0:root:/root:/bin/sh\n";
 const debian = (n: number): Layer => ({ id: "a2318d6c47ec", size: 74.8 * MB + n, createdBy: "/bin/sh -c #(nop) ADD file:6b16f0ef in / ", files: { "/etc/os-release": DEBIAN_OS, "/etc/passwd": PASSWD } });
 const alpineBase: Layer = { id: "43c4264eed91", size: 7.8 * MB, createdBy: "/bin/sh -c #(nop) ADD file:5758b97d in / ", files: { "/etc/os-release": ALPINE_OS, "/etc/passwd": PASSWD } };
-const DEBIAN_BINS = ["sh", "bash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apt-get", "mkdir", "rm", "touch", "tar", "df"];
-const ALPINE_BINS = ["sh", "ash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apk", "wget", "mkdir", "rm", "touch", "tar", "df", "adduser", "addgroup"];
+const DEBIAN_BINS = ["sh", "bash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apt-get", "mkdir", "rm", "touch", "tar", "df", "du"];
+const ALPINE_BINS = ["sh", "ash", "ls", "cat", "echo", "sleep", "env", "hostname", "whoami", "id", "ps", "apk", "wget", "mkdir", "rm", "touch", "tar", "df", "du", "adduser", "addgroup"];
 
 const NGINX_HTML = `<!DOCTYPE html>
 <html>
@@ -167,6 +167,16 @@ const demo = (repo: string, cmd: string, id: string, ports: number[] = [3000], h
     bins: [...ALPINE_BINS, "node", "npm", cmd],
     ageDays: 7,
 });
+// Adminer: a web page to look inside databases (a handy dev/debug tool)
+CATALOG.push({
+    repo: "adminer",
+    tags: ["latest", "4", "4.8.1"],
+    layers: [alpineBase, { id: "f1a2b3c4d5e6", size: 98 * MB, createdBy: "RUN apk add --no-cache php83 php83-pdo_pgsql …" }, { id: "f2b3c4d5e6f7", size: 480 * KB, createdBy: "COPY adminer.php /var/www/html/index.php # buildkit" }],
+    config: { Cmd: ["php", "-S", "[::]:8080", "-t", "/var/www/html"], Entrypoint: ["entrypoint.sh", "docker-php-entrypoint"], Env: ["PHP_VERSION=8.3.13"], ExposedPorts: [8080], WorkingDir: "/var/www/html", User: "adminer" },
+    bins: [...ALPINE_BINS, "php", "entrypoint.sh", "docker-php-entrypoint"],
+    ageDays: 30,
+});
+
 // The Docker CLI in a container (CI jobs use it to talk to the host's Docker through the socket)
 CATALOG.push({
     repo: "docker",
@@ -198,6 +208,8 @@ CATALOG.push(
     demo("captain/report", "report", "b2c3d4e5f6a7", []),
     // Leaks memory: grows by about 25 MiB every few seconds
     demo("captain/leaky", "leaky", "c3d4e5f6a7b8"),
+    // Logs every request at debug level: its log file grows fast
+    demo("captain/chatty", "chatty", "d4e5f6a7b8c9"),
 );
 
 export function findBase(ref: string): { base: BaseImage; tag: string; repo: string } | undefined {

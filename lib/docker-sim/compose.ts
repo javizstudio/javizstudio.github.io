@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // docker compose: reads compose.yaml from the project folder and manages a whole stack.
 
-import { parseYaml } from "@/lib/k8s-sim";
+import { parseYaml, stringifyYaml } from "@/lib/k8s-sim";
 import { build } from "./build";
 import type { Container, DockerHost, Mount } from "./engine";
 import { statusOf, type Line, type Out } from "./cli";
@@ -32,6 +32,7 @@ type Service = {
     secrets: string[];
     init?: boolean;
     stopTimeout?: number;
+    logging?: { driver?: string; options?: Record<string, string> };
     user?: string;
     workdir?: string;
     raw: any;
@@ -63,18 +64,75 @@ const healthTest = (t: unknown): string | undefined => {
     return undefined;
 };
 
-type Project = { services: Service[]; volumes: string[]; secrets?: Record<string, string>; error?: string; file: string };
+type Project = { services: Service[]; volumes: string[]; secrets?: Record<string, string>; error?: string; file: string; files?: string[]; doc?: any; warnings?: string[]; inactive?: string[] };
 
-function loadProject(h: DockerHost, file?: string): Project {
-    const name = file ?? ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].find((f) => h.files[f] !== undefined) ?? "compose.yaml";
-    const text = h.files[name.replace(/^\.\//, "")];
-    if (text === undefined) return { services: [], volumes: [], file: name, error: "no configuration file provided: not found" };
-    let doc: any;
-    try {
-        doc = parseYaml(text)[0] ?? {};
-    } catch (e) {
-        return { services: [], volumes: [], file: name, error: `yaml: ${(e as Error).message}` };
+/** Variables for ${…} in compose files: the .env file next to compose.yaml (this laptop's shell has none set) */
+export function dotEnv(h: DockerHost): Record<string, string> {
+    const vars: Record<string, string> = {};
+    for (const l of (h.files[".env"] ?? "").split("\n").map((x) => x.trim())) {
+        const m = /^(?:export\s+)?(\w+)\s*=\s*(.*)$/.exec(l);
+        if (m && !l.startsWith("#")) vars[m[1]] = m[2].replace(/^["']|["']$/g, "");
     }
+    return vars;
+}
+
+/** ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?error}, $VAR and $$ (a literal $) */
+function interpolate(text: string, vars: Record<string, string>, warnings: string[]): { text: string; error?: string } {
+    let error: string | undefined;
+    const out = text.replace(/\$\$|\$\{(\w+)(?:(:?[-?])([^}]*))?\}|\$(\w+)/g, (m, a: string | undefined, op: string | undefined, arg: string | undefined, b: string | undefined) => {
+        if (m === "$$") return "$";
+        const k = (a ?? b)!;
+        const v = vars[k];
+        const empty = v === undefined || (op?.startsWith(":") && v === "");
+        if (op?.endsWith("-")) return empty ? (arg ?? "") : v!;
+        if (op?.endsWith("?")) {
+            if (empty) error = error ?? `required variable ${k} is missing a value: ${arg || "variable is not set"}`;
+            return v ?? "";
+        }
+        if (v === undefined) {
+            const w = `WARN[0000] The "${k}" variable is not set. Defaulting to a blank string.`;
+            if (!warnings.includes(w)) warnings.push(w);
+            return "";
+        }
+        return v;
+    });
+    return { text: out, error };
+}
+
+/** How compose merges an override file: mappings merge, lists of ports/volumes/… are combined, other values are replaced */
+function merge(base: any, over: any): any {
+    if (Array.isArray(base) && Array.isArray(over)) return [...base, ...over.filter((x) => !base.some((y) => JSON.stringify(y) === JSON.stringify(x)))];
+    if (base && over && typeof base === "object" && typeof over === "object" && !Array.isArray(base) && !Array.isArray(over)) {
+        const r: any = { ...base };
+        for (const [k, v] of Object.entries(over)) r[k] = k in base && !["command", "entrypoint", "image", "healthcheck"].includes(k) ? merge(base[k], v) : v;
+        return r;
+    }
+    return over;
+}
+
+function loadProject(h: DockerHost, fileArgs: string[] = [], profiles: string[] = []): Project {
+    const main = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].find((f) => h.files[f] !== undefined) ?? "compose.yaml";
+    // Without -f, compose also reads compose.override.yaml when it exists
+    const files = fileArgs.length ? fileArgs.map((f) => f.replace(/^\.\//, "")) : [main, ...["compose.override.yaml", "compose.override.yml", "docker-compose.override.yml"].filter((f) => h.files[f] !== undefined).slice(0, 1)];
+    const name = files[0];
+    const warnings: string[] = [];
+    const vars = dotEnv(h);
+    let doc: any = {};
+    for (const f of files) {
+        const raw = h.files[f];
+        if (raw === undefined) return { services: [], volumes: [], file: name, error: fileArgs.length ? `open /Users/captain/project/${f}: no such file or directory` : "no configuration file provided: not found" };
+        const it = interpolate(raw, vars, warnings);
+        if (it.error) return { services: [], volumes: [], file: name, error: it.error };
+        try {
+            doc = merge(doc, parseYaml(it.text)[0] ?? {});
+        } catch (e) {
+            return { services: [], volumes: [], file: name, error: `${f}: yaml: ${(e as Error).message}` };
+        }
+    }
+    // Profiles: services with profiles: only run when one of them is active (--profile, or COMPOSE_PROFILES in .env)
+    const active = [...profiles, ...(vars.COMPOSE_PROFILES ?? "").split(",").map((x) => x.trim()).filter(Boolean)];
+    const inactive: string[] = [];
+    for (const [k, v] of Object.entries<any>(doc.services ?? {})) if (Array.isArray(v?.profiles) && v.profiles.length && !v.profiles.some((p: string) => active.includes(p))) inactive.push(k);
     if (!doc.services || typeof doc.services !== "object") return { services: [], volumes: [], file: name, error: `${name}: services must be a mapping` };
     const services: Service[] = [];
     for (const [svcName, def] of Object.entries<any>(doc.services)) {
@@ -98,6 +156,7 @@ function loadProject(h: DockerHost, file?: string): Project {
             replicas: Number(def.deploy?.replicas ?? 1),
             memoryMi: memMi(def.mem_limit ?? def.deploy?.resources?.limits?.memory),
             init: def.init === true || def.init === "true",
+            logging: def.logging ? { driver: def.logging.driver, options: Object.fromEntries(Object.entries<any>(def.logging.options ?? {}).map(([k, v]) => [k, String(v)])) } : undefined,
             stopTimeout: def.stop_grace_period !== undefined ? seconds(def.stop_grace_period, 10) : undefined,
             secrets: (def.secrets ?? []).map((x: any) => String(typeof x === "object" ? x.source : x)),
             user: def.user,
@@ -113,11 +172,12 @@ function loadProject(h: DockerHost, file?: string): Project {
         secrets[k] = String(v.file).replace(/^\.\//, "");
     }
     for (const s of services) for (const x of s.secrets) if (!secrets[x]) return { services: [], volumes: [], file: name, error: `service "${s.name}" refers to undefined secret ${x}: invalid compose project` };
-    return { services, volumes: Object.keys(doc.volumes ?? {}), secrets, file: name };
+    return { services, volumes: Object.keys(doc.volumes ?? {}), secrets, file: name, files, doc, warnings, inactive };
 }
 
 const projectContainers = (h: DockerHost) => h.containers.filter((c) => c.labels["com.docker.compose.project"] === PROJECT);
-const svcContainers = (h: DockerHost, svc: string) => projectContainers(h).filter((c) => c.labels["com.docker.compose.service"] === svc).sort((a, b) => a.name.localeCompare(b.name));
+/** A service's containers (not one-off docker compose run containers) */
+const svcContainers = (h: DockerHost, svc: string) => projectContainers(h).filter((c) => c.labels["com.docker.compose.service"] === svc && !c.labels["com.docker.compose.oneoff"]).sort((a, b) => a.name.localeCompare(b.name));
 /** Like compose's config hash: a change to the service or to its env_file contents recreates the container */
 const hashOf = (h: DockerHost, s: Service) => {
     let x = 0;
@@ -166,10 +226,19 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         if (text === undefined) return `env file /Users/captain/project/${f.replace(/^\.\//, "")} not found: stat /Users/captain/project/${f.replace(/^\.\//, "")}: no such file or directory`;
         for (const l of text.split("\n").map((x) => x.trim())) if (l && !l.startsWith("#") && l.includes("=")) env.unshift(l);
     }
-    const ports = s.ports.map((p) => {
+    const ports: { host: number; container: number }[] = [];
+    for (const p of s.ports) {
         const parts = p.replace(/\/tcp$/, "").replace(/^["']|["']$/g, "").split(":");
-        return { host: Number(parts[parts.length - 2] ?? parts[0]), container: Number(parts[parts.length - 1]) };
-    });
+        const hostPart = parts[parts.length - 2] ?? parts[0];
+        // A range ("3006-3008:3000") gives each replica the next free port
+        const range = /^(\d+)-(\d+)$/.exec(hostPart);
+        let host = Number(hostPart);
+        if (range) {
+            host = Number(range[1]) + index - 1;
+            if (host > Number(range[2])) return `Bind for 0.0.0.0:${range[1]}-${range[2]} failed: no free port left in the range for ${PROJECT}-${s.name}-${index}`;
+        }
+        ports.push({ host, container: Number(parts[parts.length - 1]) });
+    }
     const hc = s.healthcheck ?? (img.config.Healthcheck ? { test: img.config.Healthcheck.Test.slice(1).join(" "), interval: img.config.Healthcheck.Interval ?? 30, retries: img.config.Healthcheck.Retries ?? 3 } : undefined);
     return {
         id: h.hex(64),
@@ -198,15 +267,28 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         healthcheck: hc,
         init: s.init,
         stopTimeout: s.stopTimeout,
+        logDriver: s.logging?.driver,
+        logOpts: s.logging?.options && Object.keys(s.logging.options).length ? s.logging.options : undefined,
     };
 }
 
+/** Warnings from the last loadProject (unset variables), printed before compose's own output */
+let warnings: string[] = [];
+
 export function compose(h: DockerHost, tokens: string[]): Out {
+    warnings = [];
+    const r = composeCommand(h, tokens);
+    return warnings.length ? { ...r, lines: [...warnings.map(info), ...r.lines] } : r;
+}
+
+function composeCommand(h: DockerHost, tokens: string[]): Out {
     // global flags: -f file, -p name
-    let file: string | undefined;
+    const files: string[] = [];
+    const profiles: string[] = [];
     const rest: string[] = [];
     for (let i = 0; i < tokens.length; i++) {
-        if ((tokens[i] === "-f" || tokens[i] === "--file") && tokens[i + 1]) file = tokens[++i];
+        if ((tokens[i] === "-f" || tokens[i] === "--file") && tokens[i + 1]) files.push(tokens[++i]);
+        else if (tokens[i] === "--profile" && tokens[i + 1]) profiles.push(tokens[++i]);
         else if ((tokens[i] === "-p" || tokens[i] === "--project-name") && tokens[i + 1]) i++;
         else rest.push(tokens[i]);
     }
@@ -220,12 +302,54 @@ export function compose(h: DockerHost, tokens: string[]): Out {
 
     if (["up", "down", "ps", "logs", "exec", "stop", "start", "restart", "build", "config", "pull", "rm", "run"].includes(sub) === false) return fail(`unknown docker command: "compose ${sub}"`);
 
-    const project = loadProject(h, file);
+    const project = loadProject(h, files, profiles);
+    warnings = project.warnings ?? [];
     if (project.error && sub !== "ps" && sub !== "down") return fail(project.error);
 
     switch (sub) {
-        case "config":
-            return { ...res, lines: (h.files[project.file] ?? "").replace(/\n$/, "").split("\n").map(out) };
+        case "config": {
+            // The file compose really uses: overrides merged, ${VARIABLES} filled in
+            const doc = { name: PROJECT, ...project.doc };
+            for (const k of project.inactive ?? []) delete doc.services[k];
+            return { ...res, lines: stringifyYaml(doc).replace(/\n$/, "").split("\n").map(out), extra: { config: doc, files: project.files } };
+        }
+
+        case "run": {
+            // docker compose run [--rm] [-d] [--service-ports] SERVICE [COMMAND…]: a one-off container
+            let i = 0;
+            const flags: string[] = [];
+            while (i < args.length && args[i].startsWith("-")) flags.push(args[i++]);
+            const [svc, ...cmd] = args.slice(i);
+            const s = project.services.find((x) => x.name === svc);
+            if (!svc) return fail('"docker compose run" requires at least 1 argument: SERVICE');
+            if (!s) return fail(`no such service: ${svc}`);
+            // Dependencies are started first, like up
+            for (const d of s.dependsOn) if (!svcContainers(h, d.name).some((c) => c.state === "running")) {
+                const r = composeCommand(h, ["up", "-d", d.name]);
+                if (!r.ok) return r;
+                lines.push(...r.lines);
+            }
+            let img = s.build ? h.imageByRef(`${PROJECT}-${s.name}:latest`) : h.imageByRef(s.image!);
+            if (!img && s.image) img = h.pull(s.image).image;
+            if (!img) return fail(s.build ? `image ${PROJECT}-${s.name} not built yet: run docker compose build ${s.name}` : `Error response from daemon: pull access denied for ${s.image}`);
+            const made = makeContainer(h, { ...s, command: cmd.length ? cmd : s.command, ports: flags.includes("--service-ports") ? s.ports : [] }, 1, img.id, s.build ? `${PROJECT}-${s.name}:latest` : s.image!, project);
+            if (typeof made === "string") return fail(made);
+            made.name = `${PROJECT}-${s.name}-run-${h.hex(12)}`;
+            made.labels["com.docker.compose.oneoff"] = "True";
+            made.restart = "no";
+            if (!h.networks.some((n) => n.name === `${PROJECT}_default`)) h.networks.push({ name: `${PROJECT}_default`, id: h.hex(12), driver: "bridge", subnet: "172.30.0.0/16", created: h.now });
+            h.containers.push(made);
+            const p = h.start(made);
+            if (p) return { ...res, ok: false, lines: [...lines, err(`Error response from daemon: ${p}`)] };
+            if (flags.includes("-d") || flags.includes("--detach")) return { ...res, lines: [...lines, out(made.name)], extra: { run: { service: svc, container: made.name } } };
+            // Attached: wait for it to finish and show its output
+            for (let t = 0; t < 30 && made.state === "running"; t++) h.tick();
+            lines.push(...made.logs.map((l) => (l.err ? err(l.text) : out(l.text))));
+            const code = made.state === "running" ? undefined : made.exitCode;
+            if (code !== undefined && flags.includes("--rm")) h.remove(made);
+            if (code === undefined) lines.push(info(`(${made.name} is still running: one-off commands usually finish; use docker compose run -d for long ones)`));
+            return { ...res, ok: code === 0 || code === undefined, lines, extra: { run: { service: svc, container: made.name, code, removed: flags.includes("--rm") && code !== undefined } } };
+        }
 
         case "build":
         case "up": {
@@ -235,7 +359,8 @@ export function compose(h: DockerHost, tokens: string[]): Out {
                 const [k, v] = args[i + 1].split("=");
                 scale[k] = Number(v);
             }
-            const want = ordered(project.services).filter((s) => !only.length || only.includes(s.name) || project.services.some((x) => only.includes(x.name) && x.dependsOn.some((d) => d.name === s.name)));
+            // Services whose profile isn't active are left out, unless you name them
+            const want = ordered(project.services).filter((s) => (!only.length ? !project.inactive?.includes(s.name) : only.includes(s.name) || project.services.some((x) => only.includes(x.name) && x.dependsOn.some((d) => d.name === s.name))));
             const progress: string[] = [];
             // Images: build or pull
             const images: Record<string, { id: string; ref: string }> = {};
