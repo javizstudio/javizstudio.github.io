@@ -29,6 +29,14 @@ const activities = [
         tag: "Cloud",
         edge: "oklch(0.8 0.1 175)",
     },
+    {
+        href: "/playground/docker-captain",
+        icon: "🐳",
+        title: "Docker Captain",
+        description: "Learn Docker on a simulated laptop: containers, images, Dockerfiles, volumes and more.",
+        tag: "Cloud",
+        edge: "oklch(0.7 0.13 250)",
+    },
 ];
 
 export default function PlaygroundHub() {

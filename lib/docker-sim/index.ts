@@ -1,0 +1,6 @@
+// Offline Docker Engine simulator. No React, no network.
+export { DockerHost, TICK_SECONDS, type Container, type Image, type Volume, type Network, type Mount } from "./engine";
+export { DockerShell, HELP, type ExecResult } from "./shell";
+export { docker, statusOf, ago, type Line } from "./cli";
+export { build, parseDockerfile } from "./build";
+export { fmtSize, CATALOG } from "./images";
