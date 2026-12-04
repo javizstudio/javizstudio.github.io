@@ -96,6 +96,12 @@ export function ecrExtra(h: DockerHost, op: string, args: string[]): Result | un
             h.touch();
             return { ok: true, lines: [...json({ registryId: ACCOUNT, repositoryName: name, lifecyclePolicyText: JSON.stringify(policy) }), info(`(ECR runs lifecycle policies within 24 hours. Here it ran at once and expired: ${gone.length ? gone.join(", ") : "nothing"}.)`)], extra: { expired: gone } };
         }
+        case "get-lifecycle-policy": {
+            if (!name || !h.ecrRepos.includes(name)) return noRepo("GetLifecyclePolicy");
+            const pol = h.aws.repos[name]?.lifecycle;
+            if (!pol) return fail(`An error occurred (LifecyclePolicyNotFoundException) when calling the GetLifecyclePolicy operation: Lifecycle policy does not exist for the repository with name '${name}' in the registry with id '${ACCOUNT}'`);
+            return { ok: true, lines: json({ registryId: ACCOUNT, repositoryName: name, lifecyclePolicyText: JSON.stringify(pol) }), extra: { lifecycle: pol } };
+        }
         case "get-lifecycle-policy-preview": {
             if (!name || !h.ecrRepos.includes(name)) return noRepo("GetLifecyclePolicyPreview");
             const p = h.aws.repos[name]?.preview;

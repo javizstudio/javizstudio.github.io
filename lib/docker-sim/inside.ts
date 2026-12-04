@@ -255,7 +255,14 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
             extra.ps = processesOf(c);
             break;
         case "df":
-            output = ["Filesystem      Size  Used Avail Use% Mounted on", "overlay          59G  8.1G   48G  15% /", ...c.mounts.map((m) => `${m.type === "volume" ? "/dev/vda1" : "grpcfuse"}        59G  8.1G   48G  15% ${m.target}`)];
+            {
+                // The disk Docker's data lives on (the container's / is an overlay on top of it)
+                const size = h.diskBytes ?? 59 * 1024 ** 3;
+                const used = h.diskBytes ? Math.min(size, h.diskUsed()) : 8.1 * 1024 ** 3;
+                const g = (b: number) => `${(b / 1024 ** 3).toFixed(1).replace(/\.0$/, "")}G`;
+                const row = (fs: string, at: string) => `${fs.padEnd(16)}${g(size).padStart(5)} ${g(used).padStart(5)} ${g(size - used).padStart(5)} ${String(Math.round((used / size) * 100)).padStart(3)}% ${at}`;
+                output = ["Filesystem      Size  Used Avail Use% Mounted on", row("overlay", "/"), ...c.mounts.map((m) => row(m.type === "volume" ? "/dev/vda1" : "grpcfuse", m.target))];
+            }
             break;
         case "apk":
         case "apt-get": {

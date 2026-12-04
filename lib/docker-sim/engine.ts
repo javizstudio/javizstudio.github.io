@@ -31,7 +31,7 @@ export const HOST_PLATFORM = "linux/arm64";
 /** Official images are multi-platform. Your own builds are only for the machine that built them, unless you ask for more. */
 export const platformsOf = (img: Image): string[] => img.platforms ?? (img.built ? [HOST_PLATFORM] : ["linux/amd64", HOST_PLATFORM]);
 /** The architecture docker inspect shows: the host's if the image has it */
-export const archOf = (img: Image): string => (platformsOf(img).includes(HOST_PLATFORM) ? HOST_PLATFORM : platformsOf(img)[0]).split("/")[1];
+export const archOf = (img: Image, host = HOST_PLATFORM): string => (platformsOf(img).includes(host) ? host : platformsOf(img)[0]).split("/")[1];
 /** Registries anyone can pull from without docker login */
 export const PUBLIC_REGISTRIES = ["gcr.io", "ghcr.io", "quay.io", "public.ecr.aws", "registry.k8s.io"];
 
@@ -135,7 +135,17 @@ export class DockerHost {
     rng: () => number;
     private ipCounter: Record<string, number> = {};
 
-    constructor(opts: { seed?: number } = {}) {
+    /** This machine's CPU platform. Your laptop is an arm64 Mac; prod-1 (incident mode) is an amd64 Linux server. */
+    platform = HOST_PLATFORM;
+    /** Docker Desktop can run other CPUs' images through emulation; a plain Linux server can't */
+    emulation = true;
+    /** Disk size for Docker's data, in bytes (undefined = plenty) */
+    diskBytes?: number;
+
+    constructor(opts: { seed?: number; platform?: string; emulation?: boolean; diskBytes?: number } = {}) {
+        if (opts.platform) this.platform = opts.platform;
+        if (opts.emulation !== undefined) this.emulation = opts.emulation;
+        this.diskBytes = opts.diskBytes;
         let a = (opts.seed ?? Math.floor(Math.random() * 1e9)) >>> 0;
         this.rng = () => {
             a = (a + 0x6d2b79f5) >>> 0;
@@ -305,9 +315,20 @@ export class DockerHost {
 
     /** Add to the log file on disk, keeping it under max-size × max-file when rotation is set */
     growLog(c: Container, bytes: number) {
+        // A full disk can't take more log lines
+        if (this.diskFull()) return;
         c.logBytes = (c.logBytes ?? 0) + bytes;
         const cap = logCap(c);
         if (cap !== undefined && c.logBytes > cap) c.logBytes = cap * 0.8 + ((c.logBytes - cap * 0.8) % (cap * 0.2));
+    }
+
+    /** Disk used by Docker: images, containers' layers and logs, volumes, build cache */
+    diskUsed(): number {
+        const layers = new Map(this.images.flatMap((i) => i.layers.map((l) => [l.id, l.size] as const)));
+        return [...layers.values()].reduce((n, x) => n + x, 0) + this.containers.reduce((n, c) => n + (c.logBytes ?? 0) + containerBytes(c), 0) + this.volumes.reduce((n, v) => n + volumeBytes(v), 0) + Object.values(this.buildCache).reduce((n, l) => n + l.size, 0);
+    }
+    diskFull(): boolean {
+        return this.diskBytes !== undefined && this.diskUsed() >= this.diskBytes;
     }
 
     /** Record something docker events will show */
@@ -444,6 +465,13 @@ export class DockerHost {
             } else if (c.state === "running") {
                 // A leaking app grows until it hits its memory limit
                 const p = c.program;
+                // Postgres can't write its WAL on a full disk: it panics and stops
+                if (p?.kind === "server" && p.app === "postgres" && this.diskFull() && c.exitAt === undefined) {
+                    this.log(c, 'PANIC:  could not write to file "pg_wal/xlogtemp.31": No space left on device', true);
+                    this.log(c, "LOG:  database system is shut down");
+                    c.exitAt = this.now;
+                    c.exitCode = 1;
+                }
                 if (p?.kind === "server" && p.logRate) {
                     this.log(c, `DEBUG ${stamp(this.now).slice(12, 20)} cache lookup key=user:${Math.floor(this.rng() * 90000) + 10000} hit=false took=0.${Math.floor(this.rng() * 90) + 10}ms`);
                     this.growLog(c, p.logRate);
@@ -535,7 +563,9 @@ export class DockerHost {
     apiDatabase(c: Container): Container | undefined {
         const p = c.program;
         if (p?.kind !== "server" || p.app !== "api") return undefined;
-        const db = this.containers.find((x) => x.id === p.db && x.state === "running");
+        // The old connection works while that Postgres is running and ready
+        const ready = (x: Container) => x.state === "running" && x.program?.kind === "server" && x.program.app === "postgres" && this.now - (x.startedAt ?? 0) >= x.program.readyAfter;
+        const db = this.containers.find((x) => x.id === p.db && ready(x));
         if (db) return db;
         const again = this.resolve(c, p.message ?? "db");
         const ap = again?.program;
@@ -626,6 +656,12 @@ export function runProgram(h: DockerHost, c: Container): Program {
     }
     const [bin, ...args] = cmd;
     const env = h.envOf(c);
+    // An image for another CPU: Docker Desktop emulates it, a Linux server without emulation can't run it
+    const img = h.images.find((i) => i.id === c.imageId);
+    if (img && !h.emulation && !platformsOf(img).includes(h.platform)) {
+        const path = c.cmd[0]?.startsWith("/") ? c.cmd[0] : `/usr/local/bin/${c.cmd[0] ?? "sh"}`;
+        return { kind: "exit", code: 1, stderr: true, after: TICK_SECONDS, output: [`exec ${path}: exec format error`] };
+    }
     switch (bin) {
         case "/hello":
             return { kind: "exit", code: 0, output: HELLO.split("\n"), after: TICK_SECONDS };
@@ -652,6 +688,7 @@ export function runProgram(h: DockerHost, c: Container): Program {
             h.log(c, "1:M 06 Jan 2025 09:00:00.000 * Ready to accept connections tcp");
             return { kind: "server", app: "redis", port: 6379, memMi: 12, readyAfter: 0 };
         case "postgres": {
+            if (h.diskFull()) return { kind: "exit", code: 1, stderr: true, after: TICK_SECONDS, output: ['PANIC:  could not write to file "pg_wal/xlogtemp.31": No space left on device', "LOG:  database system is shut down"] };
             if (!secretOf(h, c, "POSTGRES_PASSWORD") && env.POSTGRES_HOST_AUTH_METHOD !== "trust") {
                 return {
                     kind: "exit",

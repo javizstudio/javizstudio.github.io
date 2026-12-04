@@ -1,7 +1,7 @@
 // Incident mode: a small production server running a compose stack. One thing breaks, you find it and fix it.
 // Each incident has a break (what goes wrong), a check that it's fixed, and solve steps for the tests.
 
-import { DockerHost, DockerShell, ECR_HOST, type Container } from "@/lib/docker-sim";
+import { DockerHost, DockerShell, ECR_HOST, type Container, type Image } from "@/lib/docker-sim";
 import type { Step } from "./missions";
 
 export type Incident = {
@@ -113,6 +113,15 @@ const webUp = (h: DockerHost) => {
 };
 const notes = (h: DockerHost) => Number(/"notes":(\d+)/.exec(probe(h, 3005)?.body ?? "")?.[1] ?? -1);
 const healthy = (h: DockerHost) => ct(h, "db")?.health?.status === "healthy";
+
+/** A copy of notes-api 1.0 in ECR under a new tag (new id), optionally only for some CPUs */
+function pushApiTag(h: DockerHost, tag: string, platforms?: string[], ageSec = 0) {
+    const old = h.registry[`${API_IMAGE}:1.0`] ?? Object.values(h.registry)[0];
+    const img: Image = { ...old, id: h.hex(64), tags: [`${API_IMAGE}:${tag}`], layers: [...old.layers.slice(0, -1), { ...old.layers[old.layers.length - 1], id: h.hex(12) }], created: h.now - ageSec, pushedAt: h.now - ageSec, ...(platforms ? { platforms, built: true } : {}) };
+    h.registry[`${API_IMAGE}:${tag}`] = img;
+}
+/** Nothing on prod-1 answers on 5432 from the outside */
+const dbHidden = (h: DockerHost) => !h.containers.some((c) => c.state === "running" && c.ports.some((p) => p.host === 5432 && (!p.ip || p.ip === "0.0.0.0")));
 
 /** Simulate a server reboot: everything stops, Docker brings back what has a restart policy */
 function reboot(h: DockerHost) {
@@ -242,6 +251,76 @@ export const INCIDENTS: Incident[] = [
         cause: "Someone ran docker compose down -v, which also deletes the named volumes, so the database started empty. Fix: restore last night's backup into the volume: docker run --rm -v project_pgdata:/data -v ./backup:/backup alpine tar xzf /backup/pgdata.tgz -C /",
         solve: ["docker run --rm -v project_pgdata:/data -v ./backup:/backup alpine tar xzf /backup/pgdata.tgz -C /"],
     },
+    {
+        id: "archdeploy",
+        severity: "SEV1",
+        alert: "Since the release of notes-api 1.1 the API keeps restarting, and localhost:3005 doesn't answer. The developer says it works fine on their laptop.",
+        breakSteps: [(h) => pushApiTag(h, "1.1", ["linux/arm64"]), editFile("compose.yaml", `${API_IMAGE}:1.0`, `${API_IMAGE}:1.1`), "docker compose up -d"],
+        fixed: apiUp,
+        hint: "Read the API's logs. Then compare docker image inspect -f '{{.Architecture}}' of the new image with this server's CPU (docker version).",
+        cause: '"exec format error": 1.1 was built on an Apple-silicon Mac, so it\'s an arm64-only image, and prod-1 is an amd64 server without emulation. Fix now: roll back to 1.0 in compose.yaml and docker compose up -d. Fix for good: build with docker buildx --platform linux/amd64,linux/arm64.',
+        solve: [editFile("compose.yaml", `${API_IMAGE}:1.1`, `${API_IMAGE}:1.0`), "docker compose up -d"],
+    },
+    {
+        id: "diskfull",
+        severity: "SEV1",
+        alert: 'The API returns 500 "lost connection to the database", and db keeps restarting. Nobody deployed anything today.',
+        breakSteps: [
+            "docker run -d --name metrics-agent --restart unless-stopped captain/chatty:1.0",
+            (h) => {
+                const c = h.containers.find((x) => x.name === "metrics-agent")!;
+                c.logBytes = (h.diskBytes ?? 0) - h.diskUsed() + (c.logBytes ?? 0) + 1024 * 1024;
+            },
+        ],
+        fixed: (h) => !h.diskFull() && apiUp(h) && ct(h, "db")?.state === "running",
+        hint: "The database's logs say why it stops. Then look for what fills the disk: docker run --rm alpine df -h, and container logs live in /var/lib/docker/containers (mount it into a container and use du -sh).",
+        cause: '"No space left on device": the metrics-agent container logged at DEBUG level with no log rotation until its json log filled the 40 GB disk, and Postgres can\'t run without disk. Fix: docker rm -f metrics-agent (that deletes its log), then run it again with --log-opt max-size=10m --log-opt max-file=3, or set log-opts in daemon.json for every container.',
+        solve: ["docker rm -f metrics-agent"],
+    },
+    {
+        id: "slowstop",
+        severity: "SEV3",
+        alert: "Deploys of the API got slow: every restart of api waits 10 seconds, and the API now exits with code 137 instead of 0 when it's stopped.",
+        breakSteps: [editFile("compose.yaml", `    image: ${API_IMAGE}:1.0\n`, `    image: ${API_IMAGE}:1.0\n    command: sh -c "notes-api"   # added while debugging\n`), "docker compose up -d"],
+        fixed: (h) => {
+            const c = ct(h, "api");
+            return !!c && apiUp(h) && h.stopOutcome(c).code !== 137;
+        },
+        hint: "What is PID 1 in the api container? docker top project-api-1 (or docker exec project-api-1 ps)",
+        cause: 'Someone added command: sh -c "notes-api". The shell became PID 1, it ignores SIGTERM and doesn\'t pass it on, so Docker waits 10 seconds and kills the API (exit 137) on every stop. Fix: remove the command line (or use init: true), then docker compose up -d.',
+        solve: [editFile("compose.yaml", `    command: sh -c "notes-api"   # added while debugging\n`, ""), "docker compose up -d"],
+    },
+    {
+        id: "expiredimage",
+        severity: "SEV1",
+        alert: `prod-1 was rebuilt after patching. docker compose up -d now fails with "manifest for ${API_IMAGE}:1.0 not found", and the whole site is down.`,
+        breakSteps: [
+            "docker compose down",
+            (h) => {
+                pushApiTag(h, "1.2", undefined, 3 * 86400);
+                pushApiTag(h, "1.3", undefined, 86400);
+                delete h.registry[`${API_IMAGE}:1.0`];
+                h.aws.repos["notes-api"] = { ...(h.aws.repos["notes-api"] ?? {}), lifecycle: { rules: [{ rulePriority: 1, description: "Keep only the 2 newest images", selection: { tagStatus: "any", countType: "imageCountMoreThan", countNumber: 2 }, action: { type: "expire" } }] } };
+                // A rebuilt server starts without any images
+                h.images = h.images.filter((i) => !i.tags.some((t) => t.startsWith(API_IMAGE)));
+            },
+            "docker compose up -d",
+        ],
+        fixed: apiUp,
+        hint: "Which tags does the registry still have? aws ecr describe-images --repository-name notes-api. And who deletes images there? aws ecr get-lifecycle-policy --repository-name notes-api",
+        cause: "A lifecycle policy keeps only the 2 newest images, so 1.0, still running in production, was expired when 1.2 and 1.3 were pushed. The old server had it cached; the rebuilt one couldn't pull it. Fix: deploy a tag that exists (1.3) and docker compose up -d. Then protect release tags in the policy (tagPrefixList) or keep more of them.",
+        solve: [editFile("compose.yaml", `${API_IMAGE}:1.0`, `${API_IMAGE}:1.3`), "docker compose up -d"],
+    },
+    {
+        id: "exposeddb",
+        severity: "SEV1",
+        alert: "Security alert: an internet scanner found PostgreSQL answering on prod-1's public address, port 5432.",
+        breakSteps: [editFile("compose.yaml", "    image: postgres:16\n", '    image: postgres:16\n    ports:\n      - "5432:5432"   # temporary, for a migration script\n'), "docker compose up -d"],
+        fixed: (h) => dbHidden(h) && apiUp(h) && ct(h, "db")?.state === "running",
+        hint: "Which container publishes 5432, and on which address? docker ps (look at PORTS). Does anything outside Docker need it?",
+        cause: 'ports: "5432:5432" published Postgres on every interface (0.0.0.0), including the public one. The API reaches db over the compose network and doesn\'t need it. Fix: remove the ports lines (or use "127.0.0.1:5432:5432" for local tools), then docker compose up -d. And rotate the password: assume it was tried.',
+        solve: [editFile("compose.yaml", '    ports:\n      - "5432:5432"   # temporary, for a migration script\n', ""), "docker compose up -d"],
+    },
 ];
 
 /** Run steps (commands or functions) and let time pass, like a player would. */
@@ -260,7 +339,8 @@ export function runSteps(shell: DockerShell, steps: Step[], ticksPerStep = 3) {
 
 /** A fresh production server with the incident already happening. */
 export function incidentHost(inc: Incident, seed?: number): { host: DockerHost; shell: DockerShell } {
-    const host = new DockerHost({ seed });
+    // prod-1: an amd64 Linux server (no emulation for other CPUs) with a 40 GB disk for Docker
+    const host = new DockerHost({ seed, platform: "linux/amd64", emulation: false, diskBytes: 40 * 1024 ** 3 });
     const shell = new DockerShell(host);
     runSteps(shell, SETUP);
     if (!(apiUp(host) && webUp(host) && notes(host) >= 3)) throw new Error("incident setup failed: the stack isn't serving");

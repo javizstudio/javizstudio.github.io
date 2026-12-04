@@ -134,7 +134,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             return { ...res, lines: [out("Usage:  docker [OPTIONS] COMMAND"), info("Try: docker run hello-world, docker ps -a, docker images, docker build -t app . , or type help")] };
 
         case "version":
-            return { ...res, lines: ["Client:", " Version:           27.3.1", " API version:       1.47", "", "Server: Docker Desktop 4.35.1", " Engine:", "  Version:          27.3.1", "  API version:      1.47 (minimum version 1.24)", "  OS/Arch:          linux/arm64", " containerd:", "  Version:          1.7.21"].map(out) };
+            return { ...res, lines: ["Client:", " Version:           27.3.1", " API version:       1.47", "", h.emulation ? "Server: Docker Desktop 4.35.1" : "Server: Docker Engine - Community", " Engine:", "  Version:          27.3.1", "  API version:      1.47 (minimum version 1.24)", `  OS/Arch:          ${h.platform}`, " containerd:", "  Version:          1.7.21"].map(out) };
 
         case "info":
             return { ...res, lines: [`Containers: ${h.containers.length}`, ` Running: ${h.containers.filter((c) => c.state === "running").length}`, ` Paused: 0`, ` Stopped: ${h.containers.filter((c) => c.state !== "running").length}`, `Images: ${h.images.length}`, "Server Version: 27.3.1", "Storage Driver: overlayfs", "Operating System: Docker Desktop", "CPUs: 8", "Total Memory: 7.66GiB"].map(out) };
@@ -383,7 +383,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 h.memo.platformMismatch = { ref, wanted, have: plats };
                 return fail(`docker: Error response from daemon: image with reference ${ref} was found but its platform (${plats.join(", ")}) does not match the specified platform (${wanted}).\n\nRun 'docker run --help' for more information`, { platformMismatch: { ref, wanted, have: plats } });
             }
-            if (!wanted && !plats.includes(HOST_PLATFORM)) lines.push(err(`WARNING: The requested image's platform (${plats[0]}) does not match the detected host platform (linux/arm64/v8) and no specific platform was requested`));
+            if (!wanted && !plats.includes(h.platform)) lines.push(err(`WARNING: The requested image's platform (${plats[0]}) does not match the detected host platform (${h.platform === HOST_PLATFORM ? "linux/arm64/v8" : h.platform}) and no specific platform was requested`));
             // Volumes and bind mounts
             const mounts: Mount[] = [];
             for (const v of a.flags.volume ?? []) {
@@ -1005,7 +1005,7 @@ function inspectImage(h: DockerHost, img: Image) {
         Id: `sha256:${img.id}`,
         RepoTags: img.tags,
         Created: new Date(Date.UTC(2025, 0, 6) + img.created * 1000).toISOString(),
-        Architecture: archOf(img),
+        Architecture: archOf(img, h.platform),
         Os: "linux",
         Config: { User: img.config.User ?? "", ExposedPorts: Object.fromEntries(img.config.ExposedPorts.map((p) => [`${p}/tcp`, {}])), Env: img.config.Env, Cmd: img.config.Cmd ?? null, Entrypoint: img.config.Entrypoint ?? null, WorkingDir: img.config.WorkingDir },
         Size: h.imageSize(img),

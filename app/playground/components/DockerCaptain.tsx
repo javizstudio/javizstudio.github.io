@@ -197,7 +197,7 @@ export default function DockerCaptain() {
             setLines([
                 { kind: "info", text: `🚨 Incident ${round + 1}/${list.length} · ${inc.severity}` },
                 { kind: "err", text: `📟 ${inc.alert}` },
-                { kind: "info", text: "You're on call for prod-1, a server that runs the notes service with docker compose (web on :8080, api on :3005, db). Its project folder is in the Files tab: compose.yaml, .env and RUNBOOK.md. Find the cause and fix it. The timer is running." },
+                { kind: "info", text: "You're on call for prod-1, an amd64 Linux server that runs the notes service with docker compose (web on :8080, api on :3005, db). Its project folder is in the Files tab: compose.yaml, .env and RUNBOOK.md. Find the cause and fix it. The timer is running." },
             ]);
             setBusy(false);
             setTimeout(() => inputRef.current?.focus(), 0);
