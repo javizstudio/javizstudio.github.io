@@ -1802,7 +1802,7 @@ export const missions: Mission[] = [
         solve: ["eksctl update addon --name kube-proxy --cluster my-cluster", "eksctl update addon --name coredns --cluster my-cluster", "eksctl update addon --name vpc-cni --cluster my-cluster"],
     },
     {
-        id: "nodes",
+        id: "upgrade-nodes",
         world: 10,
         icon: "🔄",
         title: "Upgrade the nodes",

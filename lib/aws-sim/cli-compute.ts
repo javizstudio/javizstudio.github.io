@@ -4,6 +4,7 @@
 import { ACCOUNT_ID, azsOf } from "./data";
 import { hashId, iamTime, required, shorthand, unknownOp, type Ctx, type R } from "./cli";
 import { launchInstance, publicDns, publicIp, targetHealth, terminate, vpcBasics } from "./compute";
+import { ebsExtra } from "./services";
 import { AMIS, INSTANCE_TYPES, cidrInside, cidrOverlap, parseCidr, spotPrice, type Instance, type Rule } from "./ec2";
 
 const STATE_CODES: Record<string, number> = { pending: 0, running: 16, "shutting-down": 32, terminated: 48, stopping: 64, stopped: 80 };
@@ -442,7 +443,7 @@ export function ec2Net(c: Ctx, op: string): R {
             };
         }
         default:
-            return unknownOp(c, "ec2", op);
+            return ebsExtra(c, op) ?? unknownOp(c, "ec2", op);
     }
 }
 

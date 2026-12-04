@@ -8,6 +8,7 @@ import { arnOf, parsePolicy, type Identity, type PolicyDoc } from "./iam";
 import { query, toTable, toText } from "./query";
 import { autoscaling, ec2Net, elbv2, fis, lambda } from "./cli-compute";
 import { ensureDefaultVpc } from "./compute";
+import { ARCHIVE_WARNING, athena, comprehend, dynamodb, efs, events, glue, needsRestore, rds, s3apiExtra, sns, sqs, translate, validStorageClass } from "./services";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 export type Out = { ok: boolean; lines: Line[]; verb: string; extra: Record<string, any> };
@@ -145,10 +146,10 @@ export function awsCli(a: AwsAccount, argv: string[]): Out {
         log: (name, resources = [], params) => a.record({ name, source: `${svc === "s3api" ? "s3" : svc}.amazonaws.com`, region, identity: who.id, accessKey: who.keyId, readOnly: false, resources, params }),
     };
 
-    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice, elbv2, autoscaling, lambda, fis };
+    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice, elbv2, autoscaling, lambda, fis, efs, rds, dynamodb, sqs, sns, events, athena, glue, comprehend, translate };
     if (["ec2", "elbv2", "autoscaling"].includes(svc)) ensureDefaultVpc(a, region);
     const h = handlers[svc];
-    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | autoscaling | cloudtrail | configservice | configure | ec2 | elbv2 | fis | guardduty | iam | kms | lambda | s3 | s3api | secretsmanager | sts (and more in later worlds)`);
+    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | athena | autoscaling | cloudtrail | comprehend | configservice | configure | dynamodb | ec2 | efs | elbv2 | events | fis | glue | guardduty | iam | kms | lambda | rds | s3 | s3api | secretsmanager | sns | sqs | sts | translate (and more in later worlds)`);
     const r = h(ctx, op);
     if ("verb" in r) return r;
     a.touch();
@@ -690,7 +691,12 @@ function s3(c: Ctx, op: string): R {
                 const deny = denied(c.need("s3:PutObject", `arn:aws:s3:::${du.bucket}/${key}`, b?.policy ? { name: "bucket policy", doc: b.policy } : undefined), "upload", `${src} to s3://${du.bucket}/${key}`, "PutObject");
                 if (deny) return deny;
                 if (!b) return { ok: false, verb: "s3 cp", lines: [err(`upload failed: ${src} to s3://${du.bucket}/${key} An error occurred (NoSuchBucket) when calling the PutObject operation: The specified bucket does not exist`)], extra: {} };
-                b.objects[key] = { key, size: body.length, body, modified: a.now, storageClass: c.one("storage-class") ?? "STANDARD", sse: b.encryption.algorithm };
+                const cls = c.one("storage-class") ?? "STANDARD";
+                if (!validStorageClass(cls)) return { ok: false, verb: "s3 cp", lines: [err(`upload failed: ${src} to s3://${du.bucket}/${key} An error occurred (InvalidStorageClass) when calling the PutObject operation: The storage class you specified is not valid`)], extra: {} };
+                const obj = { key, size: body.length, body, modified: a.now, storageClass: cls, sse: b.encryption.algorithm };
+                b.objects[key] = obj;
+                // With versioning on, every upload is a new version; the old ones are kept
+                if (b.versioning === "Enabled") (b.versions![key] = b.versions![key] ?? []).push({ versionId: a.hex(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"), obj, marker: false, at: a.now });
                 return { data: undefined, lines: [out(`upload: ${src} to s3://${b.name}/${key}`)], extra: { uploaded: { bucket: b.name, key } } };
             }
             if (su && !du) {
@@ -699,6 +705,7 @@ function s3(c: Ctx, op: string): R {
                 if (deny) return deny;
                 const o = b?.objects[su.key];
                 if (!o) return { ok: false, verb: "s3 cp", lines: [err(`fatal error: An error occurred (404) when calling the HeadObject operation: Key "${su.key}" does not exist`)], extra: {} };
+                if (needsRestore(o, a.now)) return { ok: false, verb: "s3 cp", lines: [err(ARCHIVE_WARNING(su.bucket, su.key, o.storageClass))], extra: { archived: su.key } };
                 const path = dst === "." || dst.endsWith("/") ? dst.replace(/^\.\/?/, "") + su.key.split("/").pop() : dst.replace(/^\.\//, "");
                 a.writeFile(path, o.body);
                 return { data: undefined, lines: [out(`download: s3://${su.bucket}/${su.key} to ${path}`)], extra: { downloaded: { bucket: su.bucket, key: su.key } } };
@@ -712,7 +719,11 @@ function s3(c: Ctx, op: string): R {
             const deny = c.need("s3:DeleteObject", `arn:aws:s3:::${u.bucket}/${u.key}`, b.policy ? { name: "bucket policy", doc: b.policy } : undefined);
             if (deny) return deny;
             const keys = c.one("recursive") === "true" ? Object.keys(b.objects).filter((k) => k.startsWith(u.key)) : [u.key];
-            for (const k of keys) delete b.objects[k];
+            for (const k of keys) {
+                // With versioning, a delete only adds a delete marker: the versions are still there
+                if (b.versioning === "Enabled") (b.versions![k] = b.versions![k] ?? []).push({ versionId: a.hex(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"), marker: true, at: a.now });
+                delete b.objects[k];
+            }
             return { data: undefined, lines: keys.map((k) => out(`delete: s3://${b.name}/${k}`)) };
         }
         default:
@@ -824,7 +835,7 @@ function s3api(c: Ctx, op: string): R {
             c.log("DeleteBucketPolicy", [{ type: "AWS::S3::Bucket", name: b.name }]);
             return { data: undefined, lines: [] };
         default:
-            return unknownOp(c, "s3api", op);
+            return s3apiExtra(c, op);
     }
 }
 

@@ -185,7 +185,7 @@ export default function AwsCaptain() {
     if (phase === "done") {
         return (
             <CourseDone
-                heading="Worlds 1 to 6 done!"
+                heading="Worlds 1 to 9 done!"
                 rank={rank}
                 total={stars + quizStars}
                 maxStars={maxStars}

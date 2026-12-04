@@ -2,6 +2,7 @@
 
 import type { AwsAccount } from "./account";
 import { azsOf, isoTime } from "./data";
+import { emitEvent } from "./services";
 import { AMIS, INSTANCE_TYPES, MY_IP, addrIn, instanceToInternet, internetToInstance, isPublicSubnet, sgAllows, toInstance, webFromUserData, webPage, webUp, type Asg, type Instance, type LoadBalancer, type Nacl, type RouteTable, type SecurityGroup, type TargetGroup } from "./ec2";
 
 const id = (a: AwsAccount, prefix: string) => `${prefix}-0${a.hex(16)}`;
@@ -202,6 +203,7 @@ export function tickNet(a: AwsAccount) {
         }
         if (e.state === "running" && now - e.started >= e.duration + 2) e.state = "completed";
     }
+    const before = new Map(net.instances.map((i) => [i.id, i.state]));
     for (const i of net.instances) {
         const age = now - i.changedAt;
         if (i.state === "pending" && age >= 8) {
@@ -228,6 +230,8 @@ export function tickNet(a: AwsAccount) {
             i.stateReason = { code: "Server.SpotInstanceTermination", message: "Server.SpotInstanceTermination: Spot instance termination" };
         }
     }
+    // EC2 tells EventBridge about every state change
+    for (const i of net.instances) if (before.get(i.id) !== i.state) emitEvent(a, { source: "aws.ec2", "detail-type": "EC2 Instance State-change Notification", region: i.region, resources: [`arn:aws:ec2:${i.region}:111122223333:instance/${i.id}`], detail: { "instance-id": i.id, state: i.state } });
     for (const n of net.nats) if (n.state === "pending" && now - n.created >= 10) n.state = "available";
     for (const lb of net.lbs) if (lb.state === "provisioning" && now - lb.created >= 8) lb.state = "active";
     // Load from hey: spread over the healthy targets behind the load balancer it hits

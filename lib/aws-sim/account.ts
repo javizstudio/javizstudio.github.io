@@ -4,6 +4,7 @@
 import { ACCOUNT_ID, REGIONS, isoTime } from "./data";
 import { newNet, type NetState } from "./ec2";
 import { tickNet } from "./compute";
+import { newSvc, tickSvc, type SvcState } from "./services";
 import { AWS_MANAGED, arnOf, evaluate, type Decision, type Identity, type ManagedPolicy, type PolicyDoc } from "./iam";
 
 export type AccessKey = { id: string; secret: string; owner: Identity; status: "Active" | "Inactive"; created: number; lastUsed?: number };
@@ -11,7 +12,8 @@ export type MfaDevice = { serial: string; owner: Identity; enabled: boolean; cre
 export type IamUser = { name: string; created: number; groups: string[]; attached: string[]; inline: Record<string, PolicyDoc>; console: boolean; tags: Record<string, string> };
 export type IamGroup = { name: string; created: number; attached: string[]; inline: Record<string, PolicyDoc> };
 export type IamRole = { name: string; created: number; trust: PolicyDoc; attached: string[]; inline: Record<string, PolicyDoc>; description?: string; maxSession: number };
-export type S3Object = { key: string; size: number; body: string; modified: number; storageClass: string; sse: string };
+export type S3Object = { key: string; size: number; body: string; modified: number; storageClass: string; sse: string; /** A temporary copy restored from an archive class */ restore?: { ongoing: boolean; readyAt: number; until?: number } };
+export type ObjectVersion = { versionId: string; obj?: S3Object; marker: boolean; at: number };
 export type Bucket = {
     name: string;
     region: string;
@@ -24,6 +26,10 @@ export type Bucket = {
     policy?: PolicyDoc;
     publicAcl?: boolean;
     tags: Record<string, string>;
+    versioning?: "Enabled" | "Suspended";
+    /** Every version of every key (oldest first), when versioning has been turned on */
+    versions?: Record<string, ObjectVersion[]>;
+    lifecycle?: { Rules: any[] };
 };
 export type KmsKey = { id: string; arn: string; description: string; manager: "CUSTOMER" | "AWS"; state: "Enabled" | "Disabled" | "PendingDeletion"; created: number; aliases: string[]; rotation: boolean };
 export type Secret = { name: string; arn: string; value: string; created: number; versions: number; kmsKey: string; rotation: boolean };
@@ -66,6 +72,8 @@ export class AwsAccount {
     net: NetState = newNet();
     /** Estimated charges so far this month, in USD */
     cost = 0;
+    /** Storage, databases, messaging, analytics */
+    svc: SvcState = newSvc();
 
     constructor(opts: { seed?: number } = {}) {
         let a = (opts.seed ?? Math.floor(Math.random() * 1e9)) >>> 0;
@@ -103,6 +111,7 @@ export class AwsAccount {
             this.memo.pendingFindings = undefined;
         }
         tickNet(this);
+        tickSvc(this);
         this.touch();
     }
     hex(n: number, chars = "0123456789abcdef") {

@@ -10,6 +10,9 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🖥", title: "Compute & pricing", summary: "AMIs and instance families, launching EC2 with user data, stop vs terminate and what you still pay for, Lambda, Spot Instances, and the EC2 pricing models." },
     { icon: "🌐", title: "Networking", summary: "The default VPC, your own VPC with public and private subnets, internet gateway and routes, security groups vs network ACLs, NAT gateway and Reachability Analyzer, connectivity services." },
     { icon: "⚖", title: "Scaling & availability", summary: "Application Load Balancer across two AZs, target groups and health checks, Auto Scaling groups that heal and scale with load, and surviving an AZ outage." },
+    { icon: "🪣", title: "Storage", summary: "S3 Glacier restores, versioning and undoing a delete, lifecycle rules, EBS snapshots copied to another Region, EFS shared across AZs, and the storage service map." },
+    { icon: "🗄", title: "Databases", summary: "Private subnets and security group references, RDS Multi-AZ with the password in Secrets Manager, failover, read replicas, DynamoDB, and picking the right database." },
+    { icon: "🧩", title: "Integration, analytics & AI", summary: "SQS queues, SNS fan-out, EventBridge rules on EC2 events, Athena SQL on S3, Comprehend and Translate, and the analytics and AI services." },
 ];
 
 export const RANKS = [
@@ -20,6 +23,9 @@ export const RANKS = [
     { from: 22, icon: "🖥", title: "Instance Wrangler" },
     { from: 29, icon: "🌐", title: "Network Builder" },
     { from: 36, icon: "⚖", title: "Availability Architect" },
+    { from: 44, icon: "🪣", title: "Storage Keeper" },
+    { from: 50, icon: "🗄", title: "Data Steward" },
+    { from: 56, icon: "🧩", title: "Service Integrator" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -187,6 +193,38 @@ const ltJson = (a: AwsAccount) => `{
 }
 `;
 const createAsg = (a: AwsAccount) => `aws autoscaling create-auto-scaling-group --auto-scaling-group-name web-asg --launch-template 'LaunchTemplateName=web-lt,Version=$Latest' --min-size 2 --max-size 6 --desired-capacity 2 --vpc-zone-identifier "${sub(a, "public-a")?.id},${sub(a, "public-b")?.id}" --target-group-arns ${tg(a)?.arn} --health-check-type ELB --health-check-grace-period 30`;
+
+// ---------- Worlds 7-9 helpers ----------
+const ARCHIVED = "archive/annual-report-2022.txt";
+const LIFECYCLE_S3 = `{
+  "Rules": [
+    {
+      "ID": "logs-to-cheaper-storage",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "logs/" },
+      "Transitions": [
+        { "Days": 30, "StorageClass": "STANDARD_IA" },
+        { "Days": 90, "StorageClass": "GLACIER" }
+      ],
+      "Expiration": { "Days": 365 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 30 }
+    }
+  ]
+}
+`;
+const EC2_PATTERN = `{
+  "source": ["aws.ec2"],
+  "detail-type": ["EC2 Instance State-change Notification"],
+  "detail": { "state": ["terminated"] }
+}
+`;
+const PUT_ITEM = `aws dynamodb put-item --table-name Orders --item '{"orderId": {"S": "o-1001"}, "customer": {"S": "Tam"}, "total": {"N": "42"}, "items": {"N": "3"}}'`;
+const ATHENA_QUERY = `aws athena start-query-execution --query-string "SELECT month, revenue FROM reports WHERE revenue > 130 ORDER BY revenue DESC" --result-configuration OutputLocation=s3://${BUCKET}/athena-results/`;
+const asgVolume = (a: AwsAccount) => a.net.volumes.find((v) => v.state === "in-use" && a.net.instances.find((i) => i.id === v.attachedTo)?.asg)?.id;
+const db = (a: AwsAccount) => a.svc.dbs.find((d) => d.id === "shop-db");
+const createDb = (a: AwsAccount) => `aws rds create-db-instance --db-instance-identifier shop-db --engine postgres --db-instance-class db.t3.micro --allocated-storage 20 --master-username shopadmin --manage-master-user-password --multi-az --db-subnet-group-name shop-db-subnets --vpc-security-group-ids ${sgNamed(a, "db-sg")?.id} --no-publicly-accessible --backup-retention-period 7`;
+const queue = (a: AwsAccount) => a.svc.queues.find((q) => q.name === "orders");
+const topic = (a: AwsAccount) => a.svc.topics.find((t) => t.name === "order-events");
 
 const customerKey = (a: AwsAccount) => [...a.kms].reverse().find((k) => k.manager === "CUSTOMER" && k.state === "Enabled");
 
@@ -1163,6 +1201,360 @@ export const missions: Mission[] = [
         learned: "Load balancers, Auto Scaling and multiple AZs are the core of high availability on AWS, and a frequent topic on the exam.",
         quiz: { question: "Which Well-Architected pillar covers recovering from failure?", options: ["Reliability", "Cost Optimization", "Sustainability"], answer: 0 },
         solve: [roundSolve("scaleround")],
+    },
+
+    // ================= World 7: Storage =================
+    {
+        id: "glacier",
+        world: 6,
+        icon: "🧊",
+        title: "Archived in Glacier",
+        story: `Old annual reports in ${BUCKET} live in S3 Glacier Flexible Retrieval: very cheap to keep, but they must be restored before anyone can read them. An auditor needs the 2022 report today.`,
+        goal: "Check the object's storage class, see the download fail, restore it with the Expedited tier, and download it.",
+        setup: (a) => {
+            const b = a.bucket(BUCKET);
+            if (b && !b.objects[ARCHIVED]) b.objects[ARCHIVED] = { key: ARCHIVED, size: 182000, body: "Captain Inc. Annual Report 2022\nRevenue: 1.2M\nProfit: 140k\n", modified: a.now - 86400 * 700, storageClass: "GLACIER", sse: "AES256" };
+        },
+        hint: (a) => {
+            const o = a.bucket(BUCKET)?.objects[ARCHIVED];
+            if (!a.memo.sawClass) return `aws s3api head-object --bucket ${BUCKET} --key ${ARCHIVED}`;
+            if (!a.memo.archiveFailed) return `aws s3 cp s3://${BUCKET}/${ARCHIVED} report-2022.txt`;
+            if (!o?.restore) return `aws s3api restore-object --bucket ${BUCKET} --key ${ARCHIVED} --restore-request '{"Days":2,"GlacierJobParameters":{"Tier":"Expedited"}}'`;
+            if (o.restore.ongoing) return `aws s3api head-object --bucket ${BUCKET} --key ${ARCHIVED} --query Restore`;
+            return `aws s3 cp s3://${BUCKET}/${ARCHIVED} report-2022.txt`;
+        },
+        check: (a, r) => {
+            if (verb(r) === "s3api head-object" && r?.extra.head?.storageClass === "GLACIER") a.memo.sawClass = true;
+            if (verb(r) === "s3 cp" && r?.extra.archived) a.memo.archiveFailed = true;
+            return !!a.memo.archiveFailed && verb(r) === "s3 cp" && r?.extra.downloaded?.key === ARCHIVED;
+        },
+        learned: "Expedited restores take 1-5 minutes, Standard 3-5 hours, Bulk 5-12 hours; the restored copy stays for the days you asked for. Glacier Instant Retrieval is the archive class that needs no restore (milliseconds, higher retrieval price).",
+        quiz: { question: "Which S3 class must be restored before you can read an object?", options: ["S3 Glacier Flexible Retrieval", "S3 Standard-IA", "S3 Glacier Instant Retrieval"], answer: 0 },
+        solve: [`aws s3api head-object --bucket ${BUCKET} --key ${ARCHIVED}`, `aws s3 cp s3://${BUCKET}/${ARCHIVED} report-2022.txt`, `aws s3api restore-object --bucket ${BUCKET} --key ${ARCHIVED} --restore-request '{"Days":2,"GlacierJobParameters":{"Tier":"Expedited"}}'`, { waitFor: (a) => a.bucket(BUCKET)?.objects[ARCHIVED]?.restore?.ongoing === false }, `aws s3 cp s3://${BUCKET}/${ARCHIVED} report-2022.txt`],
+    },
+    {
+        id: "versioning",
+        world: 6,
+        icon: "🕰",
+        title: "Undo a delete",
+        story: "The price list is overwritten every week, and last week someone deleted it by mistake. Turn on versioning: S3 then keeps every version, and a delete only adds a delete marker. Upload v1, then v2, delete it, and bring it back.",
+        goal: "Enable versioning, upload prices-v1.csv then prices-v2.csv as prices.csv, delete prices.csv, and restore it by removing the delete marker.",
+        files: { "prices-v1.csv": "item,price\ncoffee,3.00\ntea,2.50\n", "prices-v2.csv": "item,price\ncoffee,3.20\ntea,2.60\ncake,4.00\n" },
+        hint: (a) => {
+            const b = a.bucket(BUCKET)!;
+            const vs = b.versions?.["prices.csv"] ?? [];
+            if (b.versioning !== "Enabled") return `aws s3api put-bucket-versioning --bucket ${BUCKET} --versioning-configuration Status=Enabled`;
+            if (vs.filter((v) => !v.marker).length < 1) return `aws s3 cp prices-v1.csv s3://${BUCKET}/prices.csv`;
+            if (vs.filter((v) => !v.marker).length < 2) return `aws s3 cp prices-v2.csv s3://${BUCKET}/prices.csv`;
+            const marker = [...vs].reverse().find((v) => v.marker);
+            if (!marker && !a.memo.pricesDeleted) return `aws s3 rm s3://${BUCKET}/prices.csv`;
+            if (marker && !a.memo.sawVersions) return `aws s3api list-object-versions --bucket ${BUCKET} --prefix prices.csv`;
+            if (marker) return `aws s3api delete-object --bucket ${BUCKET} --key prices.csv --version-id ${marker.versionId}`;
+            return `aws s3 ls s3://${BUCKET}/`;
+        },
+        check: (a, r) => {
+            const b = a.bucket(BUCKET);
+            if (verb(r) === "s3 rm" && b?.versioning === "Enabled" && b.versions?.["prices.csv"]?.some((v) => v.marker)) a.memo.pricesDeleted = true;
+            if (verb(r) === "s3api list-object-versions") a.memo.sawVersions = true;
+            return !!a.memo.pricesDeleted && verb(r) === "s3api delete-object" && !!r?.extra.wasMarker && (b?.objects["prices.csv"]?.body ?? "").includes("cake");
+        },
+        learned: "Deleting the delete marker made the newest version current again: v2 is back. You pay for every version kept, so pair versioning with lifecycle rules for old versions. MFA Delete and S3 Object Lock add protection against deletes.",
+        quiz: { question: "With versioning on, deleting an object…", options: ["Adds a delete marker; older versions stay", "Deletes every version", "Is blocked"], answer: 0 },
+        solve: [`aws s3api put-bucket-versioning --bucket ${BUCKET} --versioning-configuration Status=Enabled`, `aws s3 cp prices-v1.csv s3://${BUCKET}/prices.csv`, `aws s3 cp prices-v2.csv s3://${BUCKET}/prices.csv`, `aws s3 rm s3://${BUCKET}/prices.csv`, `aws s3api list-object-versions --bucket ${BUCKET} --prefix prices.csv`, (a) => `aws s3api delete-object --bucket ${BUCKET} --key prices.csv --version-id ${[...a.bucket(BUCKET)!.versions!["prices.csv"]].reverse().find((v) => v.marker)!.versionId}`],
+    },
+    {
+        id: "lifecycle",
+        world: 6,
+        icon: "🍂",
+        title: "Lifecycle rules",
+        story: "Application logs pile up in logs/. They're read in the first month, rarely after that, and can go after a year. A lifecycle rule (lifecycle-s3.json) moves them to cheaper classes automatically and then deletes them.",
+        goal: "Apply lifecycle-s3.json to the bucket and read it back.",
+        files: { "lifecycle-s3.json": LIFECYCLE_S3 },
+        hint: (a) => (a.bucket(BUCKET)?.lifecycle ? `aws s3api get-bucket-lifecycle-configuration --bucket ${BUCKET}` : `aws s3api put-bucket-lifecycle-configuration --bucket ${BUCKET} --lifecycle-configuration file://lifecycle-s3.json`),
+        check: (a, r) => verb(r) === "s3api get-bucket-lifecycle-configuration" && !!a.bucket(BUCKET)?.lifecycle,
+        learned: "Logs move to Standard-IA after 30 days (the minimum for IA), Glacier Flexible Retrieval after 90, and are deleted after 365. Not sure about access patterns? S3 Intelligent-Tiering moves objects for you.",
+        quiz: { question: "What can S3 Lifecycle rules do?", options: ["Move objects to cheaper classes and delete them later", "Encrypt objects", "Replicate to another account only"], answer: 0 },
+        solve: [`aws s3api put-bucket-lifecycle-configuration --bucket ${BUCKET} --lifecycle-configuration file://lifecycle-s3.json`, `aws s3api get-bucket-lifecycle-configuration --bucket ${BUCKET}`],
+    },
+    {
+        id: "snapshot",
+        world: 6,
+        icon: "📸",
+        title: "EBS snapshots for disaster recovery",
+        story: "An EBS volume lives in one Availability Zone. A snapshot is a point-in-time backup, stored regionally, that can be copied to another Region. Snapshot a web-asg instance's volume and copy it to Singapore (ap-southeast-1) for disaster recovery.",
+        goal: "Snapshot an in-use volume, wait until it's completed, and copy it to ap-southeast-1.",
+        hint: (a) => {
+            const sn = a.svc.snapshots.find((x) => x.region === "ap-northeast-1");
+            if (!sn) return `aws ec2 create-snapshot --volume-id ${asgVolume(a) ?? "<vol-id from describe-volumes>"} --description "web root volume"`;
+            if (sn.state !== "completed") return `aws ec2 describe-snapshots --snapshot-ids ${sn.id}`;
+            const copy = a.svc.snapshots.find((x) => x.region === "ap-southeast-1");
+            if (!copy) return `aws ec2 copy-snapshot --region ap-southeast-1 --source-region ap-northeast-1 --source-snapshot-id ${sn.id} --description "DR copy"`;
+            return "aws ec2 describe-snapshots --region ap-southeast-1";
+        },
+        check: (_a, r) => verb(r) === "ec2 describe-snapshots" && r?.extra.region === "ap-southeast-1" && !!(r.extra.snapshots as { state: string; from?: string }[] | undefined)?.some((x) => x.state === "completed" && x.from),
+        learned: "The copy is in Singapore: if Tokyo had a disaster, you could create volumes (and AMIs) there. Snapshots are incremental: only changed blocks are stored after the first one. AWS Backup and Data Lifecycle Manager automate this.",
+        quiz: { question: "How do you get an EBS volume's data into another Region?", options: ["Snapshot it and copy the snapshot", "Attach the volume there", "EBS volumes are global"], answer: 0 },
+        solve: [(a) => `aws ec2 create-snapshot --volume-id ${asgVolume(a)} --description "web root volume"`, { waitFor: (a) => a.svc.snapshots.some((x) => x.state === "completed") }, (a) => `aws ec2 copy-snapshot --region ap-southeast-1 --source-region ap-northeast-1 --source-snapshot-id ${a.svc.snapshots[0].id} --description "DR copy"`, { waitFor: (a) => a.svc.snapshots.some((x) => x.region === "ap-southeast-1" && x.state === "completed") }, "aws ec2 describe-snapshots --region ap-southeast-1"],
+    },
+    {
+        id: "efs",
+        world: 6,
+        icon: "🗂",
+        title: "A shared file system",
+        story: "Customers upload photos, and every web server must see every photo, in both AZs. An EBS volume belongs to one AZ and one instance; Amazon EFS is a shared NFS file system with a mount target in each AZ.",
+        goal: "Create the EFS file system shared-uploads and a mount target in public-a and in public-b.",
+        hint: (a) => {
+            const f = a.svc.efs[0];
+            if (!f) return "aws efs create-file-system --performance-mode generalPurpose --encrypted --tags Key=Name,Value=shared-uploads";
+            if (f.state !== "available") return "aws efs describe-file-systems --query 'FileSystems[].[FileSystemId,LifeCycleState]' --output text";
+            for (const n of ["public-a", "public-b"]) if (!f.mountTargets.some((m) => m.subnetId === sub(a, n)?.id)) return `aws efs create-mount-target --file-system-id ${f.id} --subnet-id ${sub(a, n)?.id} --security-groups ${sgNamed(a, "web-sg")?.id}`;
+            return `aws efs describe-mount-targets --file-system-id ${f.id}`;
+        },
+        check: (_a, r) => verb(r) === "efs describe-mount-targets" && new Set((r?.extra.mountTargets as { az: string }[] | undefined)?.map((m) => m.az)).size >= 2,
+        learned: "One file system, mount targets in 1a and 1c: every instance mounts it with NFS and sees the same files. EFS grows and shrinks automatically, and EFS Infrequent Access lowers the price of files nobody touches.",
+        quiz: { question: "Several instances in different AZs need the same files. Use…", options: ["Amazon EFS", "One EBS volume", "Instance store"], answer: 0 },
+        solve: ["aws efs create-file-system --performance-mode generalPurpose --encrypted --tags Key=Name,Value=shared-uploads", { waitFor: (a) => a.svc.efs[0]?.state === "available" }, (a) => `aws efs create-mount-target --file-system-id ${a.svc.efs[0].id} --subnet-id ${sub(a, "public-a")!.id} --security-groups ${sgNamed(a, "web-sg")!.id}`, (a) => `aws efs create-mount-target --file-system-id ${a.svc.efs[0].id} --subnet-id ${sub(a, "public-b")!.id} --security-groups ${sgNamed(a, "web-sg")!.id}`, (a) => `aws efs describe-mount-targets --file-system-id ${a.svc.efs[0].id}`],
+    },
+    {
+        id: "storround",
+        world: 6,
+        icon: "🧺",
+        title: "Storage, exam style",
+        story: "Answer 10 storage questions; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "S3 classes: Standard, Intelligent-Tiering, Standard-IA, One Zone-IA, Glacier Instant/Flexible/Deep Archive. EBS: one AZ, block. EFS: shared NFS. FSx: Windows/Lustre. Storage Gateway: hybrid. Snow family: offline transfer. AWS Backup: central backups.",
+        round: { title: "Storage", pass: 7, ids: ["st-durability", "st-ia", "st-glacier", "st-intelligent", "st-ebsaz", "st-fsx", "st-instancestore", "st-gateway", "st-snow", "st-backup"] },
+        check: roundDone("storround", 7),
+        learned: "Object (S3), block (EBS, instance store), file (EFS, FSx), hybrid (Storage Gateway), offline transfer (Snow) and backup (AWS Backup): the storage map the exam expects.",
+        quiz: { question: "Which storage is lost when an instance stops?", options: ["Instance store", "EBS", "EFS"], answer: 0 },
+        solve: [roundSolve("storround")],
+    },
+
+    // ================= World 8: Databases =================
+    {
+        id: "dbnet",
+        world: 7,
+        icon: "🔐",
+        title: "A home for the database",
+        story: "Databases go in private subnets, in at least two AZs, and accept connections only from the app's servers. Add private-b (10.0.4.0/24, ap-northeast-1c), a db-sg that allows PostgreSQL (5432) only from web-sg, and a DB subnet group with both private subnets.",
+        goal: "Create private-b, db-sg (5432 from web-sg), and the DB subnet group shop-db-subnets.",
+        hint: (a) => {
+            const v = shopVpc(a)!;
+            if (!sub(a, "private-b")) return `aws ec2 create-subnet --vpc-id ${v.id} --cidr-block 10.0.4.0/24 --availability-zone ap-northeast-1c --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=private-b}]'`;
+            const sg = sgNamed(a, "db-sg");
+            if (!sg) return `aws ec2 create-security-group --group-name db-sg --description "PostgreSQL from the web servers" --vpc-id ${v.id}`;
+            if (!sg.ingress.some((r) => r.sg === sgNamed(a, "web-sg")?.id)) return `aws ec2 authorize-security-group-ingress --group-id ${sg.id} --protocol tcp --port 5432 --source-group ${sgNamed(a, "web-sg")!.id}`;
+            return `aws rds create-db-subnet-group --db-subnet-group-name shop-db-subnets --db-subnet-group-description "Private subnets for the shop database" --subnet-ids ${sub(a, "private-a")!.id} ${sub(a, "private-b")!.id}`;
+        },
+        check: (a) => !!a.svc.dbSubnetGroups.find((g) => g.name === "shop-db-subnets") && !!sgNamed(a, "db-sg")?.ingress.some((r) => r.sg === sgNamed(a, "web-sg")?.id && r.from <= 5432 && r.to >= 5432),
+        learned: "The rule refers to web-sg instead of IP addresses: any instance with web-sg (including ones Auto Scaling launches tomorrow) may connect, nothing else. The subnet group tells RDS which subnets (and AZs) it may use.",
+        quiz: { question: "A security group rule can allow traffic from…", options: ["Another security group", "Only IP addresses", "Only the internet"], answer: 0 },
+        solve: [
+            (a) => `aws ec2 create-subnet --vpc-id ${shopVpc(a)!.id} --cidr-block 10.0.4.0/24 --availability-zone ap-northeast-1c --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=private-b}]'`,
+            (a) => `aws ec2 create-security-group --group-name db-sg --description "PostgreSQL from the web servers" --vpc-id ${shopVpc(a)!.id}`,
+            (a) => `aws ec2 authorize-security-group-ingress --group-id ${sgNamed(a, "db-sg")!.id} --protocol tcp --port 5432 --source-group ${sgNamed(a, "web-sg")!.id}`,
+            (a) => `aws rds create-db-subnet-group --db-subnet-group-name shop-db-subnets --db-subnet-group-description "Private subnets for the shop database" --subnet-ids ${sub(a, "private-a")!.id} ${sub(a, "private-b")!.id}`,
+        ],
+    },
+    {
+        id: "rds",
+        world: 7,
+        icon: "🐘",
+        title: "Amazon RDS, Multi-AZ",
+        story:
+            "Create the shop database: PostgreSQL on Amazon RDS, Multi-AZ (a standby in the other AZ), not publicly accessible, with 7 days of automated backups. --manage-master-user-password makes RDS keep the password in Secrets Manager. Creating it takes a while.",
+        goal: "Create shop-db and wait until it's available.",
+        hint: (a) => (db(a) ? "aws rds describe-db-instances --db-instance-identifier shop-db --query 'DBInstances[].[DBInstanceStatus,MultiAZ,AvailabilityZone,SecondaryAvailabilityZone,Endpoint.Address]' --output text" : createDb(a)),
+        check: (a, r) => verb(r) === "rds describe-db-instances" && db(a)?.status === "available" && !!db(a)?.multiAz,
+        learned: "available: Multi-AZ with the primary in one AZ and a synchronous standby in the other, one DNS endpoint, encrypted storage, backups for point-in-time restore. The password is in Secrets Manager (see aws secretsmanager list-secrets). You never log in to the server itself.",
+        quiz: { question: "RDS Multi-AZ is mainly for…", options: ["High availability (automatic failover)", "More read capacity", "Cheaper storage"], answer: 0 },
+        solve: [(a) => createDb(a), { waitFor: (a) => db(a)?.status === "available" }, "aws rds describe-db-instances --db-instance-identifier shop-db --query 'DBInstances[].[DBInstanceStatus,MultiAZ,AvailabilityZone,SecondaryAvailabilityZone,Endpoint.Address]' --output text"],
+    },
+    {
+        id: "failover",
+        world: 7,
+        icon: "🔄",
+        title: "Failover",
+        story: "Test what happens if the primary's AZ has a problem: reboot with --force-failover. RDS promotes the standby, and the endpoint name stays the same, so the app reconnects to it without changing anything.",
+        goal: "Force a failover, wait until shop-db is available, and read the RDS events.",
+        hint: (a) => (a.memo.failedOver ? "aws rds describe-events --source-identifier shop-db --source-type db-instance --query 'Events[].Message' --output text" : "aws rds reboot-db-instance --db-instance-identifier shop-db --force-failover"),
+        check: (a, r) => {
+            if (r?.extra?.failover) a.memo.failedOver = { az: db(a)?.az };
+            return !!a.memo.failedOver && verb(r) === "rds describe-events" && !!(r?.extra.events as string[] | undefined)?.includes("Multi-AZ instance failover completed") && db(a)?.az !== a.memo.failedOver.az;
+        },
+        learned: "The primary moved to the other AZ in about a minute or two. That's Multi-AZ doing its job, automatically, during real failures too. Multi-AZ isn't for scaling: the standby takes no traffic.",
+        quiz: { question: "After a Multi-AZ failover, the application…", options: ["Keeps using the same endpoint", "Needs a new endpoint", "Must restore a backup"], answer: 0 },
+        solve: ["aws rds reboot-db-instance --db-instance-identifier shop-db --force-failover", { waitFor: (a) => db(a)?.status === "available" }, "aws rds describe-events --source-identifier shop-db --source-type db-instance --query 'Events[].Message' --output text"],
+    },
+    {
+        id: "replica",
+        world: 7,
+        icon: "📖",
+        title: "Read replicas",
+        story: "The new reporting dashboard runs heavy read queries that slow down orders. A read replica gets a copy of the data (asynchronously) and serves reads, with its own endpoint.",
+        goal: "Create the read replica shop-db-replica and wait until it's available.",
+        hint: (a) => (a.svc.dbs.some((d) => d.id === "shop-db-replica") ? "aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus,ReadReplicaSourceDBInstanceIdentifier]' --output text" : "aws rds create-db-instance-read-replica --db-instance-identifier shop-db-replica --source-db-instance-identifier shop-db"),
+        check: (a, r) => verb(r) === "rds describe-db-instances" && a.svc.dbs.some((d) => d.id === "shop-db-replica" && d.status === "available" && d.replicaOf === "shop-db"),
+        learned: "Multi-AZ for availability, read replicas for read scaling (up to 15). Replicas can also live in other Regions, and be promoted to a standalone database. Aurora does both with its shared storage.",
+        quiz: { question: "Heavy read queries slow down your database. Add…", options: ["A read replica", "Multi-AZ", "A bigger subnet"], answer: 0 },
+        solve: ["aws rds create-db-instance-read-replica --db-instance-identifier shop-db-replica --source-db-instance-identifier shop-db", { waitFor: (a) => a.svc.dbs.some((d) => d.id === "shop-db-replica" && d.status === "available") }, "aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus,ReadReplicaSourceDBInstanceIdentifier]' --output text"],
+    },
+    {
+        id: "dynamo",
+        world: 7,
+        icon: "⚡",
+        title: "DynamoDB",
+        story: "Shopping carts need very fast reads and writes at any scale, by key, with no servers: DynamoDB. Create an on-demand table keyed by orderId, write an order, and read it back.",
+        goal: "Create the table Orders (PAY_PER_REQUEST), put one item, and get it by its key.",
+        hint: (a) => {
+            const t = a.svc.tables.find((x) => x.name === "Orders");
+            if (!t) return "aws dynamodb create-table --table-name Orders --attribute-definitions AttributeName=orderId,AttributeType=S --key-schema AttributeName=orderId,KeyType=HASH --billing-mode PAY_PER_REQUEST";
+            if (t.status !== "ACTIVE") return "aws dynamodb describe-table --table-name Orders --query Table.TableStatus";
+            if (!t.items.length) return PUT_ITEM;
+            return `aws dynamodb get-item --table-name Orders --key '{"orderId": {"S": "o-1001"}}'`;
+        },
+        check: (_a, r) => verb(r) === "dynamodb get-item" && !!r?.extra.item,
+        learned: "No servers, no capacity planning (on-demand bills per request), single-digit millisecond reads. Items in one table can have different attributes. DynamoDB is key-value: you design around how you'll look data up.",
+        quiz: { question: "Which database is serverless NoSQL key-value?", options: ["Amazon DynamoDB", "Amazon RDS", "Amazon Redshift"], answer: 0 },
+        solve: ["aws dynamodb create-table --table-name Orders --attribute-definitions AttributeName=orderId,AttributeType=S --key-schema AttributeName=orderId,KeyType=HASH --billing-mode PAY_PER_REQUEST", { waitFor: (a) => a.svc.tables.some((x) => x.name === "Orders" && x.status === "ACTIVE") }, PUT_ITEM, `aws dynamodb get-item --table-name Orders --key '{"orderId": {"S": "o-1001"}}'`],
+    },
+    {
+        id: "dbround",
+        world: 7,
+        icon: "🗄",
+        title: "Pick the database",
+        story: "The exam often describes a need and asks for the database. Answer 10 questions; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "RDS: managed relational. Aurora: AWS's high-performance relational. DynamoDB: serverless NoSQL. ElastiCache: in-memory cache. Redshift: data warehouse. Neptune: graph. DocumentDB: MongoDB-compatible. DMS + SCT: migrations.",
+        round: { title: "Databases", pass: 7, ids: ["db-rds", "db-multiaz", "db-replica", "db-aurora", "db-dynamo", "db-elasticache", "db-redshift", "db-neptune", "db-dms", "db-srdb"] },
+        check: roundDone("dbround", 7),
+        learned: "Relational (RDS, Aurora), NoSQL (DynamoDB, DocumentDB, Keyspaces), in-memory (ElastiCache, MemoryDB), warehouse (Redshift), graph (Neptune), time series (Timestream), and DMS to move in.",
+        quiz: { question: "Analysts run complex SQL over petabytes of history. Use…", options: ["Amazon Redshift", "Amazon DynamoDB", "Amazon ElastiCache"], answer: 0 },
+        solve: [roundSolve("dbround")],
+    },
+
+    // ================= World 9: Integration, analytics & AI =================
+    {
+        id: "sqs",
+        world: 8,
+        icon: "📬",
+        title: "A queue between services",
+        story: "When an order comes in, the website shouldn't wait for invoices and emails to be done. It drops a message in an SQS queue, and a worker picks it up later. The worker deletes the message when it's finished; until then other workers can't see it (visibility timeout).",
+        goal: "Create the queue orders, send a message, receive it, and delete it.",
+        hint: (a) => {
+            const q = queue(a);
+            if (!q) return "aws sqs create-queue --queue-name orders";
+            const m = q.messages[0];
+            if (!m && !a.memo.sqsDeleted) return `aws sqs send-message --queue-url ${q.url} --message-body '{"orderId": "o-1002", "total": 18}'`;
+            if (m && !m.receipt) return `aws sqs receive-message --queue-url ${q.url}`;
+            if (m) return `aws sqs delete-message --queue-url ${q.url} --receipt-handle ${m.receipt}`;
+            return `aws sqs get-queue-attributes --queue-url ${q.url} --attribute-names ApproximateNumberOfMessages`;
+        },
+        check: (a, r) => {
+            if (r?.extra?.deletedMessage) a.memo.sqsDeleted = true;
+            return !!r?.extra?.deletedMessage;
+        },
+        learned: "Producer and consumer never talk directly: if the worker is down, messages wait (up to 14 days). That's loose coupling. Standard queues are at-least-once and best-effort order; FIFO queues keep order and deliver exactly once.",
+        quiz: { question: "SQS helps you…", options: ["Decouple parts of an application with a queue", "Send push notifications to phones", "Store files"], answer: 0 },
+        solve: ["aws sqs create-queue --queue-name orders", (a) => `aws sqs send-message --queue-url ${queue(a)!.url} --message-body '{"orderId": "o-1002", "total": 18}'`, (a) => `aws sqs receive-message --queue-url ${queue(a)!.url}`, (a) => `aws sqs delete-message --queue-url ${queue(a)!.url} --receipt-handle ${queue(a)!.messages[0].receipt}`],
+    },
+    {
+        id: "sns",
+        world: 8,
+        icon: "📣",
+        title: "Fan-out with SNS",
+        story: "Several teams want to know about every new order. An SNS topic pushes each message to all its subscribers: queues, Lambda functions, email, SMS. Subscribe the orders queue (you need its ARN) to a topic, publish, and read the queue.",
+        goal: "Create the topic order-events, subscribe the orders queue, publish a message, and receive it from the queue.",
+        hint: (a) => {
+            const t = topic(a);
+            const q = queue(a)!;
+            if (!t) return "aws sns create-topic --name order-events";
+            if (!t.subs.some((s) => s.endpoint === q.arn)) return a.memo.sawQueueArn ? `aws sns subscribe --topic-arn ${t.arn} --protocol sqs --notification-endpoint ${q.arn}` : `aws sqs get-queue-attributes --queue-url ${q.url} --attribute-names QueueArn`;
+            if (!a.memo.published) return `aws sns publish --topic-arn ${t.arn} --subject "New order" --message "Order o-1003 was placed"`;
+            return `aws sqs receive-message --queue-url ${q.url}`;
+        },
+        check: (a, r) => {
+            if (verb(r) === "sqs get-queue-attributes") a.memo.sawQueueArn = true;
+            if (r?.extra?.published) a.memo.published = true;
+            return !!(r?.extra?.received as { body: string }[] | undefined)?.some((m) => m.body.includes('"TopicArn"') && m.body.includes("o-1003"));
+        },
+        learned: "The message arrived wrapped in an SNS envelope (Type, TopicArn, Message). Add more subscribers and each gets a copy: that's fan-out. In a real account the queue also needs a queue policy that lets SNS send to it.",
+        quiz: { question: "One message must reach many subscribers at once. Use…", options: ["Amazon SNS", "One SQS queue", "Amazon S3"], answer: 0 },
+        solve: ["aws sns create-topic --name order-events", (a) => `aws sqs get-queue-attributes --queue-url ${queue(a)!.url} --attribute-names QueueArn`, (a) => `aws sns subscribe --topic-arn ${topic(a)!.arn} --protocol sqs --notification-endpoint ${queue(a)!.arn}`, (a) => `aws sns publish --topic-arn ${topic(a)!.arn} --subject "New order" --message "Order o-1003 was placed"`, (a) => `aws sqs receive-message --queue-url ${queue(a)!.url}`],
+    },
+    {
+        id: "eventbridge",
+        world: 8,
+        icon: "🚌",
+        title: "React to events",
+        story: "Operations wants a message whenever an EC2 instance is terminated. AWS services send events to Amazon EventBridge; a rule with an event pattern (ec2-terminated.json) picks the ones you care about and sends them to a target, here the order-events topic. Then terminate a web-asg instance.",
+        goal: "Create the rule, target the topic, terminate a web-asg instance, and receive the event from the orders queue.",
+        files: { "ec2-terminated.json": EC2_PATTERN },
+        hint: (a) => {
+            const r = a.svc.rules.find((x) => x.name === "ec2-terminated");
+            if (!r) return "aws events put-rule --name ec2-terminated --event-pattern file://ec2-terminated.json";
+            if (!r.targets.length) return `aws events put-targets --rule ec2-terminated --targets Id=ops-topic,Arn=${topic(a)!.arn}`;
+            if (!a.memo.ebKilled) return `aws ec2 terminate-instances --instance-ids ${asgRunning(a)[0]?.id}`;
+            return `aws sqs receive-message --queue-url ${queue(a)!.url} --max-number-of-messages 5`;
+        },
+        check: (a, r) => {
+            if (verb(r) === "ec2 terminate-instances" && a.svc.rules.some((x) => x.name === "ec2-terminated" && x.targets.length)) a.memo.ebKilled = true;
+            return !!(r?.extra?.received as { body: string }[] | undefined)?.some((m) => m.body.includes("EC2 Instance State-change Notification") && m.body.includes("terminated"));
+        },
+        learned: "terminated → EventBridge → SNS → SQS, with no code. EventBridge rules can also run on a schedule (cron or rate), and take events from SaaS partners and your own apps. Auto Scaling replaced the instance anyway.",
+        quiz: { question: "Which service routes events from AWS services to targets based on rules?", options: ["Amazon EventBridge", "AWS CloudTrail", "Amazon SQS"], answer: 0 },
+        solve: ["aws events put-rule --name ec2-terminated --event-pattern file://ec2-terminated.json", (a) => `aws events put-targets --rule ec2-terminated --targets Id=ops-topic,Arn=${topic(a)!.arn}`, (a) => `aws ec2 terminate-instances --instance-ids ${asgRunning(a)[0].id}`, { waitFor: (a) => queue(a)!.messages.some((m) => m.body.includes("terminated") && m.invisibleUntil <= a.now) }, (a) => `aws sqs receive-message --queue-url ${queue(a)!.url} --max-number-of-messages 5`],
+    },
+    {
+        id: "athena",
+        world: 8,
+        icon: "🔎",
+        title: "SQL on S3 with Athena",
+        story: `Finance wants revenue numbers, and they're CSV files in ${BUCKET}/2025/. Amazon Athena runs SQL directly on files in S3, with nothing to load and no servers; a table in the AWS Glue Data Catalog (reports) describes the columns. You pay per data scanned.`,
+        goal: "Find the months with revenue above 130, highest first, with Athena.",
+        setup: (a) => {
+            if (!a.svc.glue.some((t) => t.name === "reports")) a.svc.glue.push({ db: "default", name: "reports", location: `s3://${BUCKET}/2025/`, columns: [{ name: "month", type: "string" }, { name: "revenue", type: "int" }] });
+        },
+        hint: (a) => {
+            const q = [...a.svc.queries].reverse().find((x) => /reports/i.test(x.sql));
+            if (!q) return ATHENA_QUERY;
+            if (q.state !== "SUCCEEDED") return `aws athena get-query-execution --query-execution-id ${q.id} --query QueryExecution.Status.State`;
+            return `aws athena get-query-results --query-execution-id ${q.id}`;
+        },
+        check: (_a, r) => verb(r) === "athena get-query-results" && !!(r?.extra.rows as string[][] | undefined)?.some((row) => row[0] === "mar"),
+        learned: "Serverless SQL on files: mar 160, feb 135. Athena wrote the results to S3 too. Glue crawlers can build the catalog for you; columnar formats like Parquet make queries scan (and cost) far less.",
+        quiz: { question: "Which service runs SQL directly on data in S3?", options: ["Amazon Athena", "Amazon RDS", "Amazon DynamoDB"], answer: 0 },
+        solve: [ATHENA_QUERY, { waitFor: (a) => a.svc.queries.some((x) => x.state === "SUCCEEDED") }, (a) => `aws athena get-query-results --query-execution-id ${a.svc.queries[a.svc.queries.length - 1].id}`],
+    },
+    {
+        id: "aiapis",
+        world: 8,
+        icon: "🤖",
+        title: "AI with one API call",
+        story: "You don't need to train models for common AI tasks: AWS has pre-trained ones behind an API. Use Amazon Comprehend to find the sentiment of a customer review, and Amazon Translate to send a shipping message to Japanese customers.",
+        goal: "Detect the sentiment of a review with Comprehend, then translate \"Your order has shipped.\" into Japanese.",
+        hint: (a) => (a.memo.sentiment ? `aws translate translate-text --source-language-code en --target-language-code ja --text "Your order has shipped."` : `aws comprehend detect-sentiment --language-code en --text "Delivery was late and the box was broken"`),
+        check: (a, r) => {
+            if (r?.extra?.sentiment) a.memo.sentiment = r.extra.sentiment;
+            return !!a.memo.sentiment && verb(r) === "translate translate-text" && r?.extra.target === "ja" && !!r.extra.translated;
+        },
+        learned: "NEGATIVE with high confidence, and ご注文の商品は発送されました。 Other ready-made AI services: Rekognition (images), Transcribe (speech to text), Polly (text to speech), Textract (documents), Lex (chatbots). For your own models: SageMaker AI; for generative AI: Amazon Bedrock and Amazon Q.",
+        quiz: { question: "Which service detects sentiment in text?", options: ["Amazon Comprehend", "Amazon Polly", "Amazon Rekognition"], answer: 0 },
+        solve: [`aws comprehend detect-sentiment --language-code en --text "Delivery was late and the box was broken"`, `aws translate translate-text --source-language-code en --target-language-code ja --text "Your order has shipped."`],
+    },
+    {
+        id: "integround",
+        world: 8,
+        icon: "🧩",
+        title: "Integration, analytics & AI, exam style",
+        story: "Lots of services, one line each. Answer 12 questions; you need 8 right.",
+        goal: "Pass the round: 8 of 12 right.",
+        hint: "SQS queue, SNS pub/sub, EventBridge events, Step Functions workflows, MQ for existing brokers. Athena SQL on S3, Glue ETL/catalog, Kinesis streaming, QuickSight dashboards, EMR Spark/Hadoop, OpenSearch search. SageMaker AI own models, Bedrock generative AI, Rekognition/Transcribe/Polly/Textract/Comprehend/Lex.",
+        round: { title: "Integration, analytics & AI", pass: 8, ids: ["i-sns", "i-eventbridge", "i-stepfn", "i-mq", "a-glue", "a-kinesis", "a-quicksight", "a-emr", "ai-sagemaker", "ai-bedrock", "ai-services", "ai-lex"] },
+        check: roundDone("integround", 8),
+        learned: "That's the last of the big service families in the Technology domain. Worlds 10-12 cover management, architecture and migration, and billing.",
+        quiz: { question: "A workflow with retries and branches across Lambda functions: use…", options: ["AWS Step Functions", "Amazon SQS", "Amazon Kinesis"], answer: 0 },
+        solve: [roundSolve("integround")],
     },
 ];
 

@@ -88,6 +88,8 @@ function evalSegs(v: any, segs: Seg[]): any {
 
 export function query(data: any, expr: string): any {
     const e = expr.trim();
+    // A multiselect hash at the top: {Name: expr, Other: expr}
+    if (e.startsWith("{") && e.endsWith("}")) return Object.fromEntries(splitTop(e.slice(1, -1)).map((kv) => [kv.slice(0, kv.indexOf(":")).trim(), query(data, kv.slice(kv.indexOf(":") + 1).trim())]));
     const fn = /^length\((.*)\)$/.exec(e);
     if (fn) {
         const v = query(data, fn[1]);
