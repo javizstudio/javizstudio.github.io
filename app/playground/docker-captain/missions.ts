@@ -14,6 +14,7 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🚢", title: "Ship it", summary: "Tagging for Amazon ECR, logging in, pushing layers, scanning for vulnerabilities, and running the image from the registry." },
     { icon: "🧱", title: "Better builds", summary: "Build arguments vs environment variables, cache mounts, CPU architectures (arm64 vs amd64), multi-platform images with buildx, distroless images." },
     { icon: "🔐", title: "Security", summary: "Secrets that leak into image history, build secrets, read-only containers with dropped capabilities, the Docker socket, secrets as files instead of environment variables." },
+    { icon: "🛑", title: "Processes & shutdown", summary: "PID 1, shell form vs exec form, why docker stop can take 10 seconds (exit 137), --init, and graceful shutdown with a SIGTERM handler." },
 ];
 
 export const RANKS = [
@@ -26,6 +27,7 @@ export const RANKS = [
     { from: 38, icon: "🚢", title: "Harbor Master" },
     { from: 45, icon: "🧱", title: "Build Engineer" },
     { from: 50, icon: "🔐", title: "Security Officer" },
+    { from: 55, icon: "🛑", title: "Process Wrangler" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -279,6 +281,33 @@ const BUILD_SECRET = "docker build --secret id=npm_token,src=npm_token.txt -t ad
 const RUN_LOCKED = "docker run -d --name locked --read-only --cap-drop ALL --security-opt no-new-privileges -p 3013:3000 myapp:2.1";
 /** Does the token appear anywhere in the image: history, config or files? */
 const tokenIn = (h: DockerHost, img?: Image) => !!img && (img.layers.some((l) => l.createdBy.includes(NPM_TOKEN)) || img.config.Env.some((e) => e.includes(NPM_TOKEN)) || Object.values(h.imageFiles(img)).some((v) => v.includes(NPM_TOKEN)));
+
+const DOCKERFILE_SHELLFORM = `FROM node:20-alpine
+WORKDIR /app
+COPY package.json .
+RUN npm install
+COPY . .
+ENV APP_VERSION=3.0
+# Shell form: Docker runs this as /bin/sh -c "node server.js"
+CMD node server.js
+`;
+const SERVER_JS_GRACEFUL = `const express = require("express");
+const app = express();
+
+app.get("/", (req, res) => res.send(\`Hello from Captain's app v\${process.env.APP_VERSION}\`));
+
+const server = app.listen(3000);
+
+// docker stop sends SIGTERM: stop taking new requests, let the current ones finish, then exit
+process.on("SIGTERM", () => {
+  console.log("SIGTERM received: closing the server");
+  server.close(() => process.exit(0));
+});
+`;
+/** ps output from docker exec … ps (or docker top) for a container */
+const psOf = (r: ExecResult | undefined, name: string) => ((r?.verb === "exec" || r?.verb === "top") && r.extra?.container === name ? (r.extra.ps as { pid: number; cmd: string }[] | undefined) : undefined);
+const stoppedBy = (r: ExecResult | undefined, name: string) => (r?.verb === "stop" ? (r.extra.stopped as { name: string; seconds: number; code: number }[] | undefined)?.find((x) => x.name === name) : undefined);
+const toExecForm = (h: DockerHost) => h.writeFile("Dockerfile.shellform", (h.files["Dockerfile.shellform"] ?? DOCKERFILE_SHELLFORM).replace(/^# Shell form.*\n/m, "# Exec form: node itself is PID 1\n").replace(/^CMD node server\.js$/m, 'CMD ["node", "server.js"]'));
 
 const CACHE_RUN = "RUN --mount=type=cache,target=/root/.npm npm install";
 const ECR_MULTI = `${ECR}/myapp:2.3`;
@@ -1359,6 +1388,112 @@ export const missions: Mission[] = [
             "docker inspect now only shows a file path. The password lives in a read-only file inside the containers that need it. Kubernetes Secrets mounted as volumes work the same way, and on AWS the value usually comes from Secrets Manager.",
         quiz: { question: "Why mount secrets as files instead of environment variables?", options: ["Env vars show up in inspect, logs and crash reports", "Files are encrypted by Docker", "Env vars can't hold passwords"], answer: 0 },
         solve: ["docker inspect -f '{{json .Config.Env}}' project-db-1", (h) => void h.writeFile("compose.yaml", COMPOSE_SECRETS()), "docker compose up -d", "curl localhost:3005"],
+    },
+
+    // ================= World 11: Processes & shutdown =================
+    {
+        id: "pid1",
+        world: 10,
+        icon: "1️⃣",
+        title: "Who is PID 1?",
+        story:
+            "Inside a container, the first process gets PID 1. Dockerfile.shellform (in Files) ends with CMD node server.js, the shell form. Build it, run it, and look at the processes inside.",
+        goal: "Build myapp:shellform from Dockerfile.shellform, run it as sf on port 3014, then run ps inside it.",
+        files: { "Dockerfile.shellform": DOCKERFILE_SHELLFORM },
+        hint: (h) => {
+            if (!h.imageByRef("myapp:shellform")) return "docker build -f Dockerfile.shellform -t myapp:shellform .";
+            if (!ct(h, "sf")) return "docker run -d --name sf -p 3014:3000 myapp:shellform";
+            return "docker exec sf ps";
+        },
+        check: (_h, r) => !!psOf(r, "sf")?.some((p) => p.pid === 1 && /^\/bin\/sh -c node/.test(p.cmd)),
+        learned: "PID 1 is /bin/sh -c node server.js, and node is its child. The shell form always wraps your command in a shell. docker top sf shows the same from the outside.",
+        quiz: { question: "CMD node server.js (no brackets). What is PID 1?", options: ["/bin/sh", "node", "docker"], answer: 0 },
+        solve: ["docker build -f Dockerfile.shellform -t myapp:shellform .", "docker run -d --name sf -p 3014:3000 myapp:shellform", "docker exec sf ps"],
+    },
+    {
+        id: "slowstop",
+        world: 10,
+        icon: "🐢",
+        title: "The 10-second stop",
+        story: "Stop sf and watch how long it takes. Then check its exit code. docker stop sends SIGTERM to PID 1, waits up to 10 seconds, then sends SIGKILL.",
+        goal: "Stop sf, then show its exit code with docker inspect.",
+        hint: (h) => (isRunning(h, "sf") ? "docker stop sf" : "docker inspect -f '{{.State.ExitCode}}' sf"),
+        check: (h, r) => ct(h, "sf")?.state === "exited" && ct(h, "sf")?.exitCode === 137 && inspectOut(r) === "137",
+        learned:
+            "10 seconds, then 137 (128 + 9 = SIGKILL). The shell got SIGTERM and ignored it: PID 1 ignores signals it has no handler for, and sh doesn't pass them on to node. The app never got a chance to finish its requests or close its connections.",
+        quiz: { question: "Exit code 137 after docker stop means…", options: ["It ignored SIGTERM and was killed with SIGKILL", "It shut down cleanly", "It ran out of disk"], answer: 0 },
+        solve: ["docker stop sf", "docker inspect -f '{{.State.ExitCode}}' sf"],
+    },
+    {
+        id: "execform",
+        world: 10,
+        icon: "📐",
+        title: "Exec form isn't enough",
+        story: 'Switch Dockerfile.shellform to the exec form, CMD ["node", "server.js"], so node runs without a shell. Build myapp:execform, run it, check ps, and stop it. Is it fast now?',
+        goal: "Use the exec form, build myapp:execform, run it as ef on port 3015, check ps, then stop it.",
+        fix: { label: "✏️ Switch to the exec form for me", file: "Dockerfile.shellform", apply: toExecForm },
+        hint: (h) => {
+            if (!/^CMD \[/m.test(h.files["Dockerfile.shellform"] ?? "")) return 'Change the last line of Dockerfile.shellform to CMD ["node", "server.js"] (or use the button below), Save.';
+            if (!h.imageByRef("myapp:execform")) return "docker build -f Dockerfile.shellform -t myapp:execform .";
+            if (!ct(h, "ef")) return "docker run -d --name ef -p 3015:3000 myapp:execform";
+            if (!h.memo.efPs) return "docker exec ef ps";
+            return "docker stop ef";
+        },
+        check: (h, r) => {
+            if (psOf(r, "ef")?.some((p) => p.pid === 1 && /^node /.test(p.cmd))) h.memo.efPs = true;
+            return !!h.memo.efPs && stoppedBy(r, "ef")?.code === 137;
+        },
+        learned:
+            "node is PID 1 now, and it still took 10 seconds and got killed. Node has no SIGTERM handler unless you write one, and PID 1 ignores signals without a handler. Exec form is needed, but not enough.",
+        quiz: { question: 'With CMD ["node", "server.js"] and no handler, docker stop…', options: ["Still waits 10 s and kills it", "Stops it at once", "Fails"], answer: 0 },
+        solve: [toExecForm, "docker build -f Dockerfile.shellform -t myapp:execform .", "docker run -d --name ef -p 3015:3000 myapp:execform", "docker exec ef ps", "docker stop ef"],
+    },
+    {
+        id: "init",
+        world: 10,
+        icon: "🧹",
+        title: "A tiny init",
+        story: "docker run --init puts tini, a tiny init program, in as PID 1. It passes signals on to your app (where the default action, exit, applies again) and cleans up zombie processes.",
+        goal: "Run myapp:execform with --init as ini on port 3016, look at ps, then stop it.",
+        hint: (h) => {
+            if (!ct(h, "ini")) return "docker run -d --init --name ini -p 3016:3000 myapp:execform";
+            if (!h.memo.iniPs) return "docker exec ini ps";
+            return "docker stop ini";
+        },
+        check: (h, r) => {
+            if (psOf(r, "ini")?.some((p) => p.pid === 1 && /docker-init/.test(p.cmd))) h.memo.iniPs = true;
+            return !!h.memo.iniPs && stoppedBy(r, "ini")?.code === 143;
+        },
+        learned:
+            "PID 1 is /sbin/docker-init, node is PID 7. The stop took under a second, with exit code 143 (128 + 15 = SIGTERM). In compose it's init: true. Many teams use --init (or tini in the image) for every Node or Python app.",
+        quiz: { question: "Exit code 143 means the app…", options: ["Exited because of SIGTERM", "Was killed with SIGKILL", "Crashed with an error"], answer: 0 },
+        solve: ["docker run -d --init --name ini -p 3016:3000 myapp:execform", "docker exec ini ps", "docker stop ini"],
+    },
+    {
+        id: "graceful",
+        world: 10,
+        icon: "🕊",
+        title: "Graceful shutdown",
+        story:
+            "The best fix is in the app: handle SIGTERM, stop accepting requests, finish the ones in flight, then exit 0. Add a handler to server.js, build myapp:3.0 (the main Dockerfile uses the exec form), run it, and stop it.",
+        goal: "Add a SIGTERM handler, build myapp:3.0, run it as graceful on port 3017, stop it, and read its logs.",
+        fix: { label: "✏️ Add the SIGTERM handler for me", file: "server.js", apply: (h) => h.writeFile("server.js", SERVER_JS_GRACEFUL) },
+        hint: (h) => {
+            if (!/process\.on\(\s*["']SIGTERM/.test(h.files["server.js"] ?? "")) return 'Add process.on("SIGTERM", …) to server.js that closes the server and exits (or use the button below), Save.';
+            const img = h.imageByRef("myapp:3.0");
+            if (!img || !Object.values(h.imageFiles(img)).some((v) => v.includes("SIGTERM"))) return "docker build -t myapp:3.0 .";
+            if (!ct(h, "graceful")) return "docker run -d --name graceful -p 3017:3000 myapp:3.0";
+            if (isRunning(h, "graceful")) return "docker stop graceful";
+            return "docker logs graceful";
+        },
+        check: (h, r) => {
+            const c = ct(h, "graceful");
+            return r?.verb === "logs" && r.extra?.container === "graceful" && c?.state === "exited" && c.exitCode === 0 && c.logs.some((l) => /SIGTERM received/.test(l.text));
+        },
+        learned:
+            "Exit 0 in about a second, and the log says why. Kubernetes does the same dance: SIGTERM, then terminationGracePeriodSeconds (30 s) before SIGKILL. In compose, stop_grace_period sets the wait (docker stop -t for one container).",
+        quiz: { question: "What should an app do when it gets SIGTERM?", options: ["Finish current work, close connections, exit", "Ignore it", "Restart itself"], answer: 0 },
+        solve: [(h) => void h.writeFile("server.js", SERVER_JS_GRACEFUL), "docker build -t myapp:3.0 .", "docker run -d --name graceful -p 3017:3000 myapp:3.0", "docker stop graceful", "docker logs graceful"],
     },
 ];
 

@@ -2,7 +2,7 @@
 // The docker command line.
 
 import { build } from "./build";
-import { DockerHost, TICK_SECONDS, type Container, type Image, type Mount } from "./engine";
+import { DockerHost, TICK_SECONDS, processesOf, type Container, type Image, type Mount } from "./engine";
 import { DOCKER_SOCKET, containerExec, hasShell, setDockerCli } from "./inside";
 import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
@@ -87,7 +87,7 @@ function parse(tokens: string[], valueFlags: string[], stopAtPositional = false,
 const last = (a: Args, k: string) => a.flags[k]?.[a.flags[k].length - 1];
 const has = (a: Args, k: string) => k in a.flags;
 
-const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform", "cap-drop", "cap-add", "security-opt", "tmpfs"];
+const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform", "cap-drop", "cap-add", "security-opt", "tmpfs", "stop-timeout"];
 const RUN_ALIASES: Record<string, string> = { p: "publish", e: "env", v: "volume", m: "memory", u: "user", w: "workdir", d: "detach", i: "interactive", t: "tty", l: "label", net: "network", h: "hostname" };
 
 function parseMemory(v: string): number | undefined {
@@ -110,7 +110,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         const [verb = "", ...more] = rest;
         rest = more;
         const map: Record<string, Record<string, string>> = {
-            container: { ls: "ps", list: "ps", rm: "rm", prune: "container-prune", inspect: "inspect", logs: "logs", start: "start", stop: "stop", restart: "restart", run: "run", exec: "exec", kill: "kill", stats: "stats", port: "port", rename: "rename", cp: "cp", create: "create" },
+            container: { ls: "ps", list: "ps", rm: "rm", prune: "container-prune", inspect: "inspect", logs: "logs", start: "start", stop: "stop", restart: "restart", run: "run", exec: "exec", kill: "kill", stats: "stats", port: "port", rename: "rename", cp: "cp", create: "create", top: "top" },
             image: { ls: "images", list: "images", rm: "rmi", pull: "pull", prune: "image-prune", history: "history", inspect: "inspect", tag: "tag", build: "build", push: "push" },
             volume: { ls: "volume-ls", list: "volume-ls", create: "volume-create", rm: "volume-rm", remove: "volume-rm", inspect: "volume-inspect", prune: "volume-prune" },
             network: { ls: "network-ls", list: "network-ls", create: "network-create", rm: "network-rm", inspect: "network-inspect", connect: "network-connect", disconnect: "network-disconnect" },
@@ -451,6 +451,8 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 capDrop: (a.flags["cap-drop"] ?? []).flatMap((x) => x.split(",")).map((x) => x.toUpperCase()),
                 capAdd: (a.flags["cap-add"] ?? []).flatMap((x) => x.split(",")).map((x) => x.toUpperCase()),
                 securityOpt: a.flags["security-opt"] ?? [],
+                init: has(a, "init") && last(a, "init") !== "false",
+                stopTimeout: last(a, "stop-timeout") !== undefined ? Number(last(a, "stop-timeout")) : undefined,
             };
             if (tty && shellOnly) c.labels["sim.shell"] = cmd.join(" ");
             // Health check: --health-cmd, or the image's HEALTHCHECK
@@ -518,7 +520,9 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         case "kill":
         case "pause":
         case "unpause": {
-            const a = parse(rest, ["time", "signal"], false, { t: "time", a: "attach", s: "signal" });
+            const a = parse(rest, ["time", "signal", "timeout"], false, { t: "time", a: "attach", s: "signal" });
+            const timeout = last(a, "time") ?? last(a, "timeout");
+            const stopped: { name: string; seconds: number; code: number }[] = [];
             if (!a.pos.length) return fail(`"docker ${sub}" requires at least 1 argument.`);
             for (const ref of a.pos) {
                 const c = findC(ref);
@@ -546,10 +550,15 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                             res.ok = false;
                             continue;
                         }
-                    } else h.stop(c, sub === "kill" ? 137 : c.program?.kind === "server" && c.program.app === "nginx" ? 0 : 0);
-                    // apps that ignore SIGTERM take 10 s to stop; ours stop cleanly
+                    } else if (sub === "kill") h.stop(c, 137);
+                    else {
+                        // SIGTERM, wait up to the timeout (default 10 s), then SIGKILL
+                        const o = h.gracefulStop(c, timeout !== undefined ? Number(timeout) : undefined);
+                        stopped.push({ name: c.name, seconds: o.seconds, code: o.code });
+                    }
                 } else if (sub === "restart") {
-                    h.stop(c);
+                    const o = h.gracefulStop(c, timeout !== undefined ? Number(timeout) : undefined);
+                    stopped.push({ name: c.name, seconds: o.seconds, code: o.code });
                     c.stoppedByUser = false;
                     const p = h.start(c);
                     if (p) {
@@ -562,7 +571,9 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 lines.push(out(ref));
                 h.touch();
             }
-            res.extra = { containers: a.pos };
+            res.extra = { containers: a.pos, stopped };
+            const slow = stopped.reduce((n, x) => n + x.seconds, 0);
+            if (stopped.some((x) => x.seconds > 0)) lines.push(info(`⏱ docker ${sub} took ${slow.toFixed(1)}s`));
             return res;
         }
 
@@ -603,6 +614,17 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             }
             const r = containerExec(h, c, argv, last(a, "user"));
             return { ...res, ok: r.code === 0, lines: r.lines, extra: { container: c.name, containerId: c.id, ...r.extra, code: r.code } };
+        }
+
+        case "top": {
+            const c = findC(rest[0]);
+            if (!c) return noSuch(rest[0] ?? "");
+            if (c.state !== "running") return fail(`Error response from daemon: container ${c.id} is not running`);
+            // PIDs as the laptop's Linux VM sees them; PPID shows who started whom
+            const base = 4100 + (parseInt(c.id.slice(0, 3), 16) % 800);
+            const procs = processesOf(c);
+            const rows = procs.map((p, i) => [c.user === "root" ? "root" : "1000", String(base + i), i === 0 ? String(base - 21) : String(base + i - 1), "0", "09:00", "?", "00:00:00", p.cmd]);
+            return { ...res, lines: table([["UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"], ...rows]), extra: { container: c.name, ps: procs } };
         }
 
         case "inspect": {
@@ -876,7 +898,7 @@ function inspectContainer(h: DockerHost, c: Container) {
         Image: `sha256:${c.imageId}`,
         Name: `/${c.name}`,
         RestartCount: c.restartCount,
-        HostConfig: { RestartPolicy: { Name: c.restart }, ReadonlyRootfs: !!c.readOnlyRoot, CapDrop: c.capDrop?.length ? c.capDrop : null, CapAdd: c.capAdd?.length ? c.capAdd : null, SecurityOpt: c.securityOpt?.length ? c.securityOpt : null, Tmpfs: c.tmpfs?.length ? Object.fromEntries(c.tmpfs.map((t) => [t, ""])) : null, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
+        HostConfig: { RestartPolicy: { Name: c.restart }, Init: !!c.init, ReadonlyRootfs: !!c.readOnlyRoot, CapDrop: c.capDrop?.length ? c.capDrop : null, CapAdd: c.capAdd?.length ? c.capAdd : null, SecurityOpt: c.securityOpt?.length ? c.securityOpt : null, Tmpfs: c.tmpfs?.length ? Object.fromEntries(c.tmpfs.map((t) => [t, ""])) : null, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
         Mounts: c.mounts.map((m) => ({ Type: m.type, Name: m.type === "volume" ? m.source : undefined, Source: m.type === "volume" ? `/var/lib/docker/volumes/${m.source}/_data` : m.source.startsWith("/") ? m.source : `/Users/captain/project/${m.source}`, Destination: m.target, RW: !m.readOnly })),
         Config: { Hostname: c.id.slice(0, 12), User: c.user === "root" ? "" : c.user, Env: Object.entries(h.envOf(c)).map(([k, v]) => `${k}=${v}`), Cmd: c.cmd, Image: c.imageRef, WorkingDir: c.workdir },
         NetworkSettings: { IPAddress: c.ips.bridge ?? "", Networks: Object.fromEntries(c.networks.map((n) => [n, { IPAddress: c.ips[n] ?? "" }])) },

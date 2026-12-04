@@ -30,6 +30,8 @@ type Service = {
     memoryMi?: number;
     /** Secrets mounted at /run/secrets/<name> */
     secrets: string[];
+    init?: boolean;
+    stopTimeout?: number;
     user?: string;
     workdir?: string;
     raw: any;
@@ -95,6 +97,8 @@ function loadProject(h: DockerHost, file?: string): Project {
             restart: (def.restart ?? "no") as Container["restart"],
             replicas: Number(def.deploy?.replicas ?? 1),
             memoryMi: memMi(def.mem_limit ?? def.deploy?.resources?.limits?.memory),
+            init: def.init === true || def.init === "true",
+            stopTimeout: def.stop_grace_period !== undefined ? seconds(def.stop_grace_period, 10) : undefined,
             secrets: (def.secrets ?? []).map((x: any) => String(typeof x === "object" ? x.source : x)),
             user: def.user,
             workdir: def.working_dir,
@@ -192,6 +196,8 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
         autoRemove: false,
         labels: { "com.docker.compose.project": PROJECT, "com.docker.compose.service": s.name, "com.docker.compose.config-hash": hashOf(h, s) },
         healthcheck: hc,
+        init: s.init,
+        stopTimeout: s.stopTimeout,
     };
 }
 
@@ -363,7 +369,8 @@ export function compose(h: DockerHost, tokens: string[]): Out {
         case "rm": {
             const only = args.filter((a) => !a.startsWith("-"));
             for (const c of projectContainers(h).filter((x) => !only.length || only.includes(x.labels["com.docker.compose.service"]))) {
-                if (sub !== "start") h.stop(c);
+                if (sub === "rm") h.stop(c);
+                else if (sub !== "start") h.gracefulStop(c);
                 if (sub === "rm") h.remove(c);
                 if (sub === "start" || sub === "restart") {
                     c.stoppedByUser = false;
@@ -376,7 +383,7 @@ export function compose(h: DockerHost, tokens: string[]): Out {
 
         case "down": {
             for (const c of [...projectContainers(h)]) {
-                h.stop(c);
+                h.gracefulStop(c);
                 h.remove(c);
                 lines.push(out(` ✔ Container ${c.name}  Removed`));
             }

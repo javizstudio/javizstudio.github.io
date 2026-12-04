@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Commands run inside a container with `docker exec`: a small shell, files, psql and redis-cli.
 
-import type { Container, DockerHost } from "./engine";
+import { processesOf, type Container, type DockerHost } from "./engine";
 
 type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 const out = (text: string): Line => ({ kind: "out", text });
@@ -12,7 +12,7 @@ let dockerCli: ((h: DockerHost, tokens: string[]) => { lines: Line[]; ok: boolea
 export const setDockerCli = (f: typeof dockerCli) => void (dockerCli = f);
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 
-export type ExecExtra = { wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
+export type ExecExtra = { ps?: { pid: number; cmd: string }[]; wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
 
 function words(line: string): string[] {
     const outW: string[] = [];
@@ -204,7 +204,8 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
             break;
         }
         case "ps":
-            output = ["PID   USER     TIME  COMMAND", `    1 ${user.padEnd(8)}  0:00 ${c.cmd.join(" ")}`, `   23 ${user.padEnd(8)}  0:00 ps ${rest.join(" ")}`.trimEnd()];
+            output = ["PID   USER     TIME  COMMAND", ...processesOf(c).map((p) => `${String(p.pid).padStart(5)} ${(c.user ?? "root").padEnd(8)}  0:00 ${p.cmd}`), `   23 ${user.padEnd(8)}  0:00 ps ${rest.join(" ")}`.trimEnd()];
+            extra.ps = processesOf(c);
             break;
         case "df":
             output = ["Filesystem      Size  Used Avail Use% Mounted on", "overlay          59G  8.1G   48G  15% /", ...c.mounts.map((m) => `${m.type === "volume" ? "/dev/vda1" : "grpcfuse"}        59G  8.1G   48G  15% ${m.target}`)];

@@ -30,7 +30,7 @@ export type Mount = { type: "volume" | "bind"; source: string; target: string; r
 
 export type Program =
     | { kind: "exit"; code: number; output: string[]; stderr?: boolean; after: number }
-    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api"; port: number; message?: string; memMi: number; readyAfter: number; growMi?: number; db?: string }
+    | { kind: "server"; app: "nginx" | "node" | "python" | "redis" | "postgres" | "api"; port: number; message?: string; memMi: number; readyAfter: number; growMi?: number; db?: string; /** The app has a SIGTERM handler (process.on("SIGTERM")) */ sigterm?: boolean; sigtermLog?: string }
     | { kind: "forever"; memMi?: number };
 
 export type Container = {
@@ -72,6 +72,10 @@ export type Container = {
     capDrop?: string[];
     capAdd?: string[];
     securityOpt?: string[];
+    /** --init: tini runs as PID 1 and passes signals on */
+    init?: boolean;
+    /** Seconds docker stop waits after SIGTERM before SIGKILL (--stop-timeout, compose stop_grace_period) */
+    stopTimeout?: number;
     /** Health check, from the image (HEALTHCHECK), docker run --health-cmd or compose */
     healthcheck?: { test: string; interval: number; retries: number; startPeriod?: number };
     health?: { status: "starting" | "healthy" | "unhealthy"; failingStreak: number; lastCheck?: number; log: string[] };
@@ -333,9 +337,39 @@ export class DockerHost {
         c.finishedAt = this.now;
         c.stoppedByUser = true;
         c.restartAt = undefined;
-        if (c.program?.kind === "server") this.log(c, stopMessage(c.program.app));
+        // Killed processes say nothing; Node apps only log what their own SIGTERM handler prints
+        if (c.program?.kind === "server" && code === 0 && c.program.app !== "node") this.log(c, stopMessage(c.program.app));
         if (c.autoRemove) this.containers = this.containers.filter((x) => x !== c);
         this.touch();
+    }
+
+    /**
+     * docker stop: SIGTERM to PID 1, wait up to the timeout, then SIGKILL.
+     * PID 1 is special in Linux: signals it has no handler for are ignored. So a shell (shell-form CMD) or an app
+     * without a SIGTERM handler never stops on its own, and Docker kills it after the timeout (exit code 137).
+     */
+    stopOutcome(c: Container, timeout = c.stopTimeout ?? 10): { seconds: number; code: number; why: "graceful" | "default" | "killed" } {
+        const p = c.program;
+        const procs = processesOf(c);
+        // Well-behaved servers (nginx, Postgres, Redis, the notes API) handle SIGTERM themselves
+        const handles = p?.kind === "server" && (p.app !== "node" || !!p.sigterm);
+        if (c.init) return handles ? { seconds: 1, code: 0, why: "graceful" } : { seconds: 0.5, code: 143, why: "default" };
+        if (procs.length > 1 || !handles) return { seconds: timeout, code: 137, why: "killed" };
+        return { seconds: 1, code: 0, why: "graceful" };
+    }
+
+    /** Stop the way docker stop does, letting time pass while Docker waits. Returns what happened. */
+    gracefulStop(c: Container, timeout?: number) {
+        if (c.state !== "running") {
+            this.stop(c);
+            return { seconds: 0, code: c.exitCode, why: "graceful" as const };
+        }
+        const o = this.stopOutcome(c, timeout);
+        const p = c.program;
+        if (o.why === "graceful" && p?.kind === "server" && p.sigterm && p.sigtermLog) this.log(c, p.sigtermLog);
+        for (let t = 0; t + TICK_SECONDS <= o.seconds; t += TICK_SECONDS) this.tick();
+        if (c.state === "running") this.stop(c, o.code);
+        return o;
     }
 
     remove(c: Container) {
@@ -617,6 +651,9 @@ export function runProgram(h: DockerHost, c: Container): Program {
         case "/bin/bash":
         case "ash": {
             if (args[0] !== "-c") return { kind: "exit", code: 0, output: [], after: TICK_SECONDS }; // no terminal attached: the shell has nothing to read and exits
+            // sh -c "node server.js" (a shell-form CMD): the shell starts the app as its child and waits for it
+            const one = args.slice(1).join(" ").trim().replace(/^exec\s+/, "");
+            if (!/[;&|]/.test(one) && ["node", "npm", "python", "python3", "nginx", "redis-server", "postgres", "notes-api"].includes(one.split(/\s+/)[0])) return runProgram(h, { ...c, cmd: one.split(/\s+/) });
             const plan = scriptProgram(args.slice(1).join(" "));
             if (plan.kind !== "exit") return plan;
             // A one-off script: really run it (files it writes stay in the container or its volumes)
@@ -680,12 +717,29 @@ function nodeApp(h: DockerHost, c: Container, fileArg: string): Program {
         }
     }
     const port = Number(/listen\(\s*(\d+)/.exec(code)?.[1] ?? 3000);
+    const sigterm = /process\.on\(\s*["']SIGTERM["']/.test(code);
+    const sigtermLog = /process\.on\(\s*["']SIGTERM["'][\s\S]*?console\.log\(\s*["'`](.+?)["'`]/.exec(code)?.[1];
     // Template strings can read the container's environment: `v${process.env.APP_VERSION}`
     const env = h.envOf(c);
     const message = /res\.send\(\s*["'`](.+?)["'`]\s*\)/.exec(code)?.[1]?.replace(/\$\{process\.env\.(\w+)\}/g, (_, k: string) => env[k] ?? "undefined");
     const mem = Number(/memoryMiB\s*=\s*(\d+)/.exec(code)?.[1] ?? 55);
     h.log(c, `Server listening on port ${port}`);
-    return { kind: "server", app: "node", port, message, memMi: mem, readyAfter: 0 };
+    return { kind: "server", app: "node", port, message, memMi: mem, readyAfter: 0, sigterm, sigtermLog };
+}
+
+/** The processes in a container, as ps shows them: PID 1 first */
+export function processesOf(c: Container): { pid: number; cmd: string }[] {
+    let cmd = [...c.cmd];
+    // The official images' entrypoint scripts end with exec "$@": the command replaces the script as PID 1
+    if (cmd[0] === "/docker-entrypoint.sh" || cmd[0] === "docker-entrypoint.sh") cmd = cmd.slice(1);
+    const list: { pid: number; cmd: string }[] = [];
+    if (c.init) list.push({ pid: 1, cmd: `/sbin/docker-init -- ${c.cmd.join(" ")}` });
+    const shellForm = ["sh", "/bin/sh", "bash", "/bin/bash", "ash"].includes(cmd[0]) && cmd[1] === "-c" && !/^\s*exec\s/.test(cmd.slice(2).join(" "));
+    if (shellForm) {
+        list.push({ pid: list.length ? 7 : 1, cmd: cmd.join(" ") });
+        list.push({ pid: list.length > 1 ? 8 : 7, cmd: cmd.slice(2).join(" ").replace(/^exec\s+/, "") });
+    } else list.push({ pid: list.length ? 7 : 1, cmd: cmd.join(" ").replace(/^(\/bin\/sh|sh) -c exec /, "") });
+    return list;
 }
 
 export const MiB = SIZES.MB;
