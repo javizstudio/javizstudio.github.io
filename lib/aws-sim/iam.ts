@@ -20,6 +20,8 @@ export const AWS_MANAGED: ManagedPolicy[] = [
     P("AmazonS3ReadOnlyAccess", [{ Effect: "Allow", Action: ["s3:Get*", "s3:List*", "s3:Describe*"], Resource: "*" }], "Read-only access to all buckets."),
     P("IAMUserChangePassword", [{ Effect: "Allow", Action: ["iam:ChangePassword"], Resource: [`arn:aws:iam::*:user/\${aws:username}`] }, { Effect: "Allow", Action: ["iam:GetAccountPasswordPolicy"], Resource: "*" }], "Lets users change their own password."),
     P("SecurityAudit", [{ Effect: "Allow", Action: ["*:Describe*", "*:Get*", "*:List*", "cloudtrail:LookupEvents", "guardduty:Get*", "guardduty:List*", "config:Describe*", "config:Get*"], Resource: "*" }], "Read access to security configuration, for auditors."),
+    { ...P("AWSLambdaBasicExecutionRole", [{ Effect: "Allow", Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], Resource: "*" }], "Lets a Lambda function write its logs to CloudWatch Logs."), arn: "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" },
+    P("AmazonEC2FullAccess", [{ Effect: "Allow", Action: ["ec2:*", "elasticloadbalancing:*", "autoscaling:*", "cloudwatch:*"], Resource: "*" }], "Full access to Amazon EC2."),
     P("AmazonEC2ReadOnlyAccess", [{ Effect: "Allow", Action: ["ec2:Describe*"], Resource: "*" }], "Read-only access to Amazon EC2."),
 ];
 

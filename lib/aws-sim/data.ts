@@ -72,3 +72,6 @@ export function azsOf(region: string): { name: string; id: string }[] {
 }
 
 export const ACCOUNT_ID = "111122223333";
+
+/** Simulation seconds → an ISO timestamp (the game's clock starts on 3 March 2025) */
+export const isoTime = (t: number) => new Date(Date.UTC(2025, 2, 3, 9, 0, 0) + t * 1000).toISOString().replace(/\.\d+Z$/, "Z");

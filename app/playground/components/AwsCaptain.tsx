@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ACCOUNT_ID, AwsAccount, AwsShell, CONFIG_RULES, HELP, REGIONS, type ExecResult } from "@/lib/aws-sim";
+import { ACCOUNT_ID, AwsAccount, AwsShell, CONFIG_RULES, HELP, INSTANCE_TYPES, REGIONS, isPublicSubnet, publicDns, targetHealth, type ExecResult, type Instance } from "@/lib/aws-sim";
 import { WORLDS, missions, rankFor, worldStart } from "../aws-captain/missions";
 import { accountAt, prepareMission } from "../aws-captain/game";
 import { questions } from "../aws-captain/questions";
@@ -173,7 +173,8 @@ export default function AwsCaptain() {
         complete(undefined);
     }
 
-    const completions = () => [...a.users.map((u) => u.name), ...a.groups.map((g) => g.name), ...a.roles.map((r) => r.name), ...a.buckets.map((b) => `s3://${b.name}`), ...REGIONS.map((r) => r.name), ...Object.keys(a.files).map((f) => `file://${f}`)];
+    const n = a.net;
+    const completions = () => [...a.users.map((u) => u.name), ...a.groups.map((g) => g.name), ...a.roles.map((r) => r.name), ...a.buckets.map((b) => `s3://${b.name}`), ...REGIONS.map((r) => r.name), ...Object.keys(a.files).map((f) => `file://${f}`), ...n.instances.filter((i) => i.state !== "terminated").map((i) => i.id), ...n.vpcs.map((v) => v.id), ...n.subnets.map((x) => x.id), ...n.sgs.map((g) => g.id), ...n.igws.map((g) => g.id), ...n.routeTables.map((r) => r.id), ...n.nats.map((x) => x.id), ...n.lbs.map((l) => l.dns), ...n.tgs.map((t) => t.arn)];
     const hintText = typeof mission.hint === "function" ? mission.hint(a) : mission.hint;
     const maxStars = missions.length * 3;
     const completed = phase === "done" ? missions.length : phase === "quiz" ? step + 1 : step;
@@ -184,7 +185,7 @@ export default function AwsCaptain() {
     if (phase === "done") {
         return (
             <CourseDone
-                heading="Worlds 1 to 3 done!"
+                heading="Worlds 1 to 6 done!"
                 rank={rank}
                 total={stars + quizStars}
                 maxStars={maxStars}
@@ -294,7 +295,7 @@ export default function AwsCaptain() {
                         inputRef={inputRef}
                         disabled={phase !== "play" || busy}
                         placeholder={phase === "play" ? "type a command… (Tab completes names)" : "answer the quiz to continue"}
-                        quick={["aws sts get-caller-identity", "aws configure list", "aws iam list-users", "aws s3 ls"]}
+                        quick={["aws sts get-caller-identity", "aws configure list", "aws s3 ls", "aws ec2 describe-instances --output table --query 'Reservations[].Instances[].[Tags[0].Value,State.Name,Placement.AvailabilityZone]'"]}
                         onHelp={() => setLines((l) => [...l, { kind: "cmd", text: "help" }, ...HELP])}
                         completions={completions}
                         prompt={
@@ -378,7 +379,10 @@ function AccountView({ account: a, region, onRootMfa }: { account: AwsAccount; r
         <section aria-label="Your AWS account" className="flex min-h-80 flex-1 flex-col overflow-y-auto rounded-3xl border-4 border-[#ff9900] bg-[linear-gradient(180deg,#161e2d,#232f3e)] p-4 text-white">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-bold">☁ AWS account {ACCOUNT_ID}</h2>
-                <span className="rounded-full bg-white/15 px-3 py-0.5 text-sm font-semibold">📍 {region}</span>
+                <span className="flex gap-1.5">
+                    <span className="rounded-full bg-white/15 px-3 py-0.5 text-sm font-semibold" title="Estimated charges so far (simulated)">💲 {a.cost < 0.01 ? a.cost.toFixed(4) : a.cost.toFixed(2)}</span>
+                    <span className="rounded-full bg-white/15 px-3 py-0.5 text-sm font-semibold">📍 {region}</span>
+                </span>
             </div>
 
             {/* Regions */}
@@ -501,7 +505,136 @@ function AccountView({ account: a, region, onRootMfa }: { account: AwsAccount; r
                 )}
             </div>
 
-            <p className="mt-3 text-xs opacity-80">Everything here is what the AWS APIs would show you. Hover a Region for its code and AZ count.</p>
+            <ComputeView account={a} region={region} />
+
+            <p className="mt-3 text-xs opacity-80">Everything here is what the AWS APIs would show you. Hover a Region for its code and AZ count, or an instance for its details.</p>
         </section>
+    );
+}
+
+// ---------- EC2, VPC, load balancers, Auto Scaling, Lambda in the current Region ----------
+const STATE_STYLE: Record<string, string> = { running: "bg-[#22c55e] text-white", pending: "animate-pulse bg-[#60a5fa] text-white", stopping: "bg-[#f59e0b] text-white", stopped: "bg-[#94a3b8] text-white", "shutting-down": "animate-pulse bg-[#f97316] text-white", terminated: "bg-[#475569] text-white" };
+
+function ComputeView({ account: a, region }: { account: AwsAccount; region: string }) {
+    const n = a.net;
+    const insts = n.instances.filter((i) => i.region === region && !(i.state === "terminated" && a.now - i.changedAt > 120));
+    const vpcs = n.vpcs.filter((v) => v.region === region);
+    const lbs = n.lbs.filter((l) => l.region === region);
+    const fns = n.fns.filter((f) => f.region === region);
+    const down = Object.keys(n.downAzs);
+    if (!insts.length && !vpcs.some((v) => !v.isDefault) && !lbs.length && !fns.length) return null;
+    const nameOf = (i: Instance) => i.tags.Name ?? i.id;
+    return (
+        <>
+            {down.length > 0 && <p className="mt-3 animate-pulse rounded-xl bg-[#dc2626] px-3 py-1.5 text-sm font-bold">⚡ Availability Zone down: {down.join(", ")} (AWS FIS experiment)</p>}
+
+            {insts.length > 0 && (
+                <>
+                    <p className="mt-3 text-sm font-bold opacity-90">🖥 EC2 instances ({region})</p>
+                    <div className="mt-1.5 grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
+                        {insts.map((i) => (
+                            <div key={i.id} title={`${i.id} · ${i.type} · ${i.privateIp}${i.publicIp ? " · " + publicDns(i) : ""}${i.stateReason ? " · " + i.stateReason.code : ""}`} className={`rounded-xl bg-[#e8f1fa] p-2 text-[#1e293b] ${i.state === "terminated" ? "opacity-50" : ""}`}>
+                                <div className="flex items-center justify-between gap-1">
+                                    <span className="truncate font-bold">{nameOf(i)}</span>
+                                    <span className={`shrink-0 rounded-full px-2 font-bold ${STATE_STYLE[i.state]}`}>{i.state}</span>
+                                </div>
+                                <p className="truncate font-mono text-[10px] opacity-75">
+                                    {i.type} · {i.az.replace(region, "")} · {i.publicIp ?? i.privateIp}
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+                                    {i.market === "spot" && <span className="rounded bg-[#fde68a] px-1">🎰 Spot</span>}
+                                    {i.asg && <span className="rounded bg-[#e9d5ff] px-1">♾ {i.asg}</span>}
+                                    {i.web && <span className={`rounded px-1 ${i.webDown ? "bg-[#fecaca]" : "bg-[#bbf7d0]"}`}>🌐 nginx{i.webDown ? " crashed" : ""}</span>}
+                                    {i.state === "running" && (
+                                        <span className="flex items-center gap-1 rounded bg-white px-1">
+                                            CPU
+                                            <span className="h-1.5 w-12 overflow-hidden rounded bg-[#e2e8f0]">
+                                                <span className={`block h-full ${i.cpu > 70 ? "bg-[#dc2626]" : "bg-[#22c55e]"}`} style={{ width: `${i.cpu}%` }} />
+                                            </span>
+                                            {i.cpu}%
+                                        </span>
+                                    )}
+                                    <span className="opacity-60">${(INSTANCE_TYPES[i.type]?.price ?? 0).toFixed(4)}/h</span>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </>
+            )}
+
+            {vpcs.filter((v) => !v.isDefault).map((v) => {
+                const subs = n.subnets.filter((x) => x.vpcId === v.id);
+                const igw = n.igws.find((g) => g.vpcId === v.id);
+                const nats = n.nats.filter((x) => x.vpcId === v.id && x.state !== "deleted");
+                return (
+                    <div key={v.id} className="mt-3 rounded-xl border-2 border-dashed border-white/40 p-2 text-xs">
+                        <p className="font-bold">
+                            🌐 VPC {v.tags.Name ?? v.id} · {v.cidr} {igw ? "· 🚪 internet gateway" : "· no internet gateway"}
+                            {nats.map((x) => ` · ↗ NAT ${x.state}`).join("")}
+                        </p>
+                        <div className="mt-1 grid gap-1.5 sm:grid-cols-2">
+                            {subs.map((x) => {
+                                const pub = isPublicSubnet(n, x.id);
+                                const here = n.instances.filter((i) => i.subnetId === x.id && i.state !== "terminated");
+                                const acl = n.nacls.find((c) => c.subnets.includes(x.id) && !c.isDefault);
+                                return (
+                                    <div key={x.id} className={`rounded-lg p-1.5 ${pub ? "bg-[#16a34a]/40" : "bg-[#1d4ed8]/40"}`}>
+                                        <p className="font-bold">
+                                            {pub ? "🌍 public" : "🔒 private"} · {x.tags.Name ?? x.id} · {x.az.replace(region, "")}
+                                        </p>
+                                        <p className="font-mono text-[10px] opacity-80">
+                                            {x.cidr}
+                                            {acl ? ` · 🚧 NACL ${acl.entries.filter((e) => e.action === "deny").length} deny rule(s)` : ""}
+                                        </p>
+                                        {here.length > 0 && <p className="truncate text-[10px]">🖥 {here.map(nameOf).join(", ")}</p>}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                );
+            })}
+
+            {lbs.map((l) => (
+                <div key={l.arn} className="mt-3 rounded-xl bg-white/10 p-2 text-xs">
+                    <p className="font-bold">
+                        ⚖ {l.name} · {l.state} · {l.subnets.length} AZs
+                    </p>
+                    <p className="truncate font-mono text-[10px] opacity-80">{l.dns}</p>
+                    {l.listeners.map((ls) => {
+                        const t = n.tgs.find((x) => x.arn === ls.tg);
+                        return (
+                            <div key={ls.arn} className="mt-1 flex flex-wrap gap-1">
+                                <span className="opacity-80">:{ls.port} → {t?.name}</span>
+                                {t?.targets.map((tt) => {
+                                    const h = targetHealth(a, t, tt);
+                                    if (h.state === "draining" && !n.instances.some((i) => i.id === tt.id && i.state !== "terminated")) return null;
+                                    const i = n.instances.find((x) => x.id === tt.id);
+                                    return (
+                                        <span key={tt.id} title={h.reason ?? "healthy"} className={`rounded px-1.5 font-mono text-[10px] ${h.state === "healthy" ? "bg-[#22c55e]" : h.state === "unhealthy" ? "bg-[#dc2626]" : "bg-white/25"}`}>
+                                            {i ? nameOf(i) : tt.id} {h.state}
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                        );
+                    })}
+                </div>
+            ))}
+
+            {n.asgs.filter((g) => g.region === region).map((g) => (
+                <p key={g.name} className="mt-2 rounded-xl bg-[#7c3aed]/40 px-2 py-1 text-xs">
+                    ♾ <strong>{g.name}</strong> · desired {g.desired} (min {g.min}, max {g.max}) · {n.instances.filter((i) => i.asg === g.name && i.state === "running").length} running
+                    {g.policies.map((p) => ` · 🎯 CPU ${p.target}%`).join("")}
+                    {n.load && a.now < n.load.until ? " · 🔥 under load" : ""}
+                </p>
+            ))}
+
+            {fns.length > 0 && (
+                <p className="mt-2 rounded-xl bg-white/10 px-2 py-1 text-xs">
+                    λ Lambda: {fns.map((f) => `${f.name} (${f.runtime}, ${f.invocations} invocations)`).join(", ")}
+                </p>
+            )}
+        </>
     );
 }

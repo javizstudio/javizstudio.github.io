@@ -1,12 +1,15 @@
 // Missions for AWS Captain. They run on the offline account in lib/aws-sim.
 
-import { ACCOUNT_ID, type AwsAccount, type ExecResult, type Identity } from "@/lib/aws-sim";
+import { ACCOUNT_ID, isPublicSubnet, launchInstance, type AwsAccount, type ExecResult, type Identity, type Instance } from "@/lib/aws-sim";
 import type { SimMission, SimWorld } from "../components/sim";
 
 export const WORLDS: readonly SimWorld[] = [
     { icon: "🌍", title: "Cloud & global infrastructure", summary: "Who you are in AWS, Regions and Availability Zones, choosing a Region, opt-in Regions, Local Zones and Wavelength, the six advantages of cloud computing." },
     { icon: "🪪", title: "Your account & IAM", summary: "The root user and MFA, an admin group, access keys and CLI profiles, least privilege, explicit deny, roles and temporary credentials." },
     { icon: "🛡", title: "Security & compliance", summary: "The shared responsibility model, CloudTrail, AWS Config and Block Public Access, KMS encryption, Secrets Manager, GuardDuty, and which security service does what." },
+    { icon: "🖥", title: "Compute & pricing", summary: "AMIs and instance families, launching EC2 with user data, stop vs terminate and what you still pay for, Lambda, Spot Instances, and the EC2 pricing models." },
+    { icon: "🌐", title: "Networking", summary: "The default VPC, your own VPC with public and private subnets, internet gateway and routes, security groups vs network ACLs, NAT gateway and Reachability Analyzer, connectivity services." },
+    { icon: "⚖", title: "Scaling & availability", summary: "Application Load Balancer across two AZs, target groups and health checks, Auto Scaling groups that heal and scale with load, and surviving an AZ outage." },
 ];
 
 export const RANKS = [
@@ -14,6 +17,9 @@ export const RANKS = [
     { from: 4, icon: "🌍", title: "Region Hopper" },
     { from: 7, icon: "🪪", title: "Key Keeper" },
     { from: 14, icon: "🛡", title: "Guardian" },
+    { from: 22, icon: "🖥", title: "Instance Wrangler" },
+    { from: 29, icon: "🌐", title: "Network Builder" },
+    { from: 36, icon: "⚖", title: "Availability Architect" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -120,6 +126,68 @@ const configSet = (a: AwsAccount, key: "aws_access_key_id" | "aws_secret_access_
     return `aws configure set ${key} ${k ? (key === "aws_access_key_id" ? k.id : k.secret) : "<from create-access-key>"} --profile captain`;
 };
 const gdIds = (a: AwsAccount) => a.guardduty.findings.map((f) => f.id);
+// ---------- Worlds 4-6 helpers ----------
+const AL2023 = "ami-0d52744d6551d851e";
+const WEB_SH = `#!/bin/bash
+# User data: runs as root the first time the instance boots
+dnf install -y nginx
+systemctl enable --now nginx
+`;
+const b64 = (s: string) => (typeof btoa === "function" ? btoa(s) : Buffer.from(s).toString("base64"));
+const RUN_WEB1 = `aws ec2 run-instances --image-id ${AL2023} --instance-type t3.micro --user-data file://web.sh --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=web-1}]'`;
+const RUN_SPOT = `aws ec2 run-instances --image-id ${AL2023} --instance-type c7i.large --instance-market-options MarketType=spot --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=batch-1}]'`;
+const APP_PY = `import json
+
+def lambda_handler(event, context):
+    # event is the JSON you send when invoking the function
+    return {"statusCode": 200, "body": f"Hello, {event['name']}! From Lambda."}
+`;
+const LAMBDA_TRUST = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Service": "lambda.amazonaws.com" },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+`;
+const CREATE_FN = `aws lambda create-function --function-name hello --runtime python3.13 --handler app.lambda_handler --role arn:aws:iam::${ACCOUNT_ID}:role/hello-lambda --zip-file fileb://function.zip`;
+const INVOKE = `aws lambda invoke --function-name hello --cli-binary-format raw-in-base64-out --payload '{"name": "Captain"}' out.json`;
+const CPU50_JSON = `{
+  "TargetValue": 50.0,
+  "PredefinedMetricSpecification": {
+    "PredefinedMetricType": "ASGAverageCPUUtilization"
+  }
+}
+`;
+/** The newest instance with this Name tag (by default not terminated ones) */
+const named = (a: AwsAccount, name: string, any = false): Instance | undefined => [...a.net.instances].reverse().find((i) => i.tags.Name === name && (any || i.state !== "terminated"));
+const defaultVpc = (a: AwsAccount) => a.net.vpcs.find((v) => v.isDefault && v.region === "ap-northeast-1");
+const shopVpc = (a: AwsAccount) => a.net.vpcs.find((v) => v.cidr === "10.0.0.0/16" && !v.isDefault);
+const sub = (a: AwsAccount, name: string) => a.net.subnets.find((s) => s.tags.Name === name && s.vpcId === shopVpc(a)?.id);
+const sgNamed = (a: AwsAccount, name: string) => a.net.sgs.find((g) => g.name === name && g.vpcId === shopVpc(a)?.id);
+const publicRt = (a: AwsAccount) => a.net.routeTables.find((r) => r.tags.Name === "public-rt" && r.vpcId === shopVpc(a)?.id);
+const privateRt = (a: AwsAccount) => a.net.routeTables.find((r) => r.tags.Name === "private-rt" && r.vpcId === shopVpc(a)?.id);
+const publicNacl = (a: AwsAccount) => a.net.nacls.find((n) => n.subnets.includes(sub(a, "public-a")?.id ?? ""));
+const isPublic = (a: AwsAccount, subnetId: string) => isPublicSubnet(a.net, subnetId);
+const runIn = (a: AwsAccount, name: string, subnet: string, sg: string) => `aws ec2 run-instances --image-id ${AL2023} --instance-type t3.micro --subnet-id ${sub(a, subnet)?.id ?? "<subnet>"} --security-group-ids ${sgNamed(a, sg)?.id ?? "<sg>"} --user-data file://web.sh --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=${name}}]'`;
+const lb = (a: AwsAccount) => a.net.lbs.find((l) => l.name === "shop-alb");
+const tg = (a: AwsAccount) => a.net.tgs.find((t) => t.name === "web-tg");
+const asg = (a: AwsAccount) => a.net.asgs.find((g) => g.name === "web-asg");
+const asgRunning = (a: AwsAccount) => a.net.instances.filter((i) => i.asg === "web-asg" && i.state === "running");
+const asgHealthy = (a: AwsAccount) => asgRunning(a).filter((i) => a.now - i.changedAt >= 6).length;
+const ltJson = (a: AwsAccount) => `{
+  "ImageId": "${AL2023}",
+  "InstanceType": "t3.micro",
+  "SecurityGroupIds": ["${sgNamed(a, "web-sg")?.id ?? "sg-REPLACE-WITH-web-sg"}"],
+  "UserData": "${b64(WEB_SH)}",
+  "TagSpecifications": [{ "ResourceType": "instance", "Tags": [{ "Key": "Name", "Value": "web-asg" }] }]
+}
+`;
+const createAsg = (a: AwsAccount) => `aws autoscaling create-auto-scaling-group --auto-scaling-group-name web-asg --launch-template 'LaunchTemplateName=web-lt,Version=$Latest' --min-size 2 --max-size 6 --desired-capacity 2 --vpc-zone-identifier "${sub(a, "public-a")?.id},${sub(a, "public-b")?.id}" --target-group-arns ${tg(a)?.arn} --health-check-type ELB --health-check-grace-period 30`;
+
 const customerKey = (a: AwsAccount) => [...a.kms].reverse().find((k) => k.manager === "CUSTOMER" && k.state === "Enabled");
 
 export const missions: Mission[] = [
@@ -542,6 +610,559 @@ export const missions: Mission[] = [
         learned: "You can now tell the security services apart, which is a big part of the 30% Security and Compliance domain.",
         quiz: { question: "An auditor needs AWS's PCI DSS report. Where?", options: ["AWS Artifact", "AWS Security Hub", "Amazon Inspector"], answer: 0 },
         solve: [roundSolve("secround")],
+    },
+
+    // ================= World 4: Compute & pricing =================
+    {
+        id: "amis",
+        world: 3,
+        icon: "💿",
+        title: "AMIs and instance types",
+        story:
+            "An EC2 instance is a virtual server, launched from an AMI (Amazon Machine Image: the operating system and software) on an instance type (how many vCPUs, how much memory). Find Amazon Linux 2023, then compare a few instance families.",
+        goal: "List Amazon's Amazon Linux 2023 AMIs, then describe the t3.micro, c7i.large and r7i.large instance types.",
+        hint: (a) => (a.memo.sawAmis ? "aws ec2 describe-instance-types --instance-types t3.micro c7i.large r7i.large --query 'InstanceTypes[].[InstanceType,Family,VCpuInfo.DefaultVCpus,MemoryInfo.SizeInMiB]' --output text" : "aws ec2 describe-images --owners amazon --filters 'Name=name,Values=al2023-ami-*' --query 'Images[].[ImageId,Name,Architecture]' --output text"),
+        check: (a, r) => {
+            if (verb(r) === "ec2 describe-images" && r?.ok) a.memo.sawAmis = true;
+            return !!a.memo.sawAmis && verb(r) === "ec2 describe-instance-types" && !!r?.ok;
+        },
+        learned: "Two AL2023 AMIs: x86_64 and arm64 (for Graviton). The letter is the family: t burstable, m general purpose, c compute, r memory, i storage, p/g accelerated (GPU). The number is the generation, g means Graviton.",
+        quiz: { question: "A CPU-heavy video encoding job fits which family best?", options: ["Compute optimized (c)", "Memory optimized (r)", "Storage optimized (i)"], answer: 0 },
+        solve: ["aws ec2 describe-images --owners amazon --filters 'Name=name,Values=al2023-ami-*' --query 'Images[].[ImageId,Name,Architecture]' --output text", "aws ec2 describe-instance-types --instance-types t3.micro c7i.large r7i.large --query 'InstanceTypes[].[InstanceType,Family,VCpuInfo.DefaultVCpus,MemoryInfo.SizeInMiB]' --output text"],
+    },
+    {
+        id: "launch",
+        world: 3,
+        icon: "🚀",
+        title: "Launch an instance",
+        story: "Launch a t3.micro from Amazon Linux 2023 in your default VPC. web.sh (in Files) is user data: a script that runs at first boot and installs a web server. Tag it Name=web-1. It takes a few seconds to go from pending to running.",
+        goal: "Run an instance with web.sh as user data, tag it web-1, and see it running with describe-instances.",
+        files: { "web.sh": WEB_SH },
+        hint: (a) => (named(a, "web-1") ? "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name,PublicIpAddress,Placement.AvailabilityZone]' --output text" : RUN_WEB1),
+        check: (a, r) => verb(r) === "ec2 describe-instances" && !!(r?.extra.instances as { id: string; state: string }[] | undefined)?.some((i) => i.id === named(a, "web-1")?.id && i.state === "running"),
+        learned: "You pay for running instances per second (minimum a minute) for Linux. The instance got a private IP in the default VPC and, since the default subnets are public, a public IP too. You'll open it to the web in World 5.",
+        quiz: { question: "What does EC2 user data do?", options: ["Runs a script when the instance first boots", "Stores the instance's logs", "Sets its price"], answer: 0 },
+        solve: [RUN_WEB1, { waitFor: (a) => named(a, "web-1")?.state === "running" }, "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name,PublicIpAddress,Placement.AvailabilityZone]' --output text"],
+    },
+    {
+        id: "stopstart",
+        world: 3,
+        icon: "⏸",
+        title: "Stop, start, and what you pay for",
+        story: "Stop web-1 for the night. A stopped instance has no compute charges, but its EBS volume (the disk) is still there, and still billed. Check the volume, then start the instance again and compare its public IP.",
+        goal: "Stop web-1, look at its EBS volume, start it again, and see it running.",
+        hint: (a) => {
+            const i = named(a, "web-1");
+            if (!i) return RUN_WEB1;
+            if (!a.memo.web1Stopped) return i.state === "stopping" ? "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text" : `aws ec2 stop-instances --instance-ids ${i.id}`;
+            if (!a.memo.sawVolume) return "aws ec2 describe-volumes --query 'Volumes[].[VolumeId,Size,State,Attachments[0].InstanceId]' --output text";
+            if (i.state === "stopped") return `aws ec2 start-instances --instance-ids ${i.id}`;
+            return "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name,PublicIpAddress]' --output text";
+        },
+        check: (a, r) => {
+            const i = named(a, "web-1");
+            if (i?.state === "stopped") {
+                a.memo.web1Stopped = true;
+                a.memo.web1OldIp = a.memo.web1OldIp ?? a.memo.web1Ip;
+            }
+            if (i?.publicIp && i.state === "running" && !a.memo.web1Stopped) a.memo.web1Ip = i.publicIp;
+            if (a.memo.web1Stopped && verb(r) === "ec2 describe-volumes") a.memo.sawVolume = true;
+            return !!a.memo.web1Stopped && !!a.memo.sawVolume && verb(r) === "ec2 describe-instances" && i?.state === "running";
+        },
+        learned: "The 8 GiB volume stayed attached while stopped, so storage was still billed. The public IP changed after the restart: public IPs are released when you stop. Need a fixed address? Allocate an Elastic IP.",
+        quiz: { question: "While an EC2 instance is stopped, you still pay for…", options: ["Its EBS volumes", "Its compute hours", "Nothing"], answer: 0 },
+        solve: [(a) => `aws ec2 stop-instances --instance-ids ${named(a, "web-1")!.id}`, { waitFor: (a) => named(a, "web-1")?.state === "stopped" }, "aws ec2 describe-volumes --query 'Volumes[].[VolumeId,Size,State,Attachments[0].InstanceId]' --output text", (a) => `aws ec2 start-instances --instance-ids ${named(a, "web-1")!.id}`, { waitFor: (a) => named(a, "web-1")?.state === "running" }, "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name,PublicIpAddress]' --output text"],
+    },
+    {
+        id: "terminate",
+        world: 3,
+        icon: "🗑",
+        title: "Terminate",
+        story: "Terminating deletes the instance for good. By default its root volume is deleted with it (DeleteOnTermination). Terminate web-1 and check that nothing is left to pay for.",
+        goal: "Terminate web-1, wait until it's terminated, and check that its volume is gone.",
+        hint: (a) => {
+            const i = named(a, "web-1", true);
+            if (i && i.state !== "terminated" && i.state !== "shutting-down") return `aws ec2 terminate-instances --instance-ids ${i.id}`;
+            if (i?.state === "shutting-down") return "aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text";
+            return "aws ec2 describe-volumes --query 'Volumes[].[VolumeId,State]' --output text";
+        },
+        check: (a, r) => {
+            const i = named(a, "web-1", true);
+            return i?.state === "terminated" && verb(r) === "ec2 describe-volumes" && !a.net.volumes.some((v) => v.attachedTo === i.id && v.state !== "deleted");
+        },
+        learned: "Terminated: no more compute or storage charges for it, and it stays visible for about an hour in describe-instances. Stop is a pause, terminate is delete. Turn on termination protection for instances you never want deleted by mistake.",
+        quiz: { question: "By default, what happens to an instance's root EBS volume when you terminate it?", options: ["It's deleted", "It's kept and still billed", "It's moved to S3"], answer: 0 },
+        solve: [(a) => `aws ec2 terminate-instances --instance-ids ${named(a, "web-1")!.id}`, { waitFor: (a) => named(a, "web-1", true)?.state === "terminated" }, "aws ec2 describe-volumes --query 'Volumes[].[VolumeId,State]' --output text"],
+    },
+    {
+        id: "lambda",
+        world: 3,
+        icon: "λ",
+        title: "Serverless with Lambda",
+        story:
+            "AWS Lambda runs a function when something happens (an API call, a file upload, a schedule), with no servers to manage, and you pay per request and per millisecond. app.py (in Files) is a Python function. Lambda needs a role it can assume (lambda-trust.json) to write logs.",
+        goal: "Create the role, zip app.py, create the function hello, invoke it with {\"name\": \"Captain\"}, and read out.json.",
+        files: { "app.py": APP_PY, "lambda-trust.json": LAMBDA_TRUST },
+        hint: (a) => {
+            const role = a.role("hello-lambda");
+            if (!role) return "aws iam create-role --role-name hello-lambda --assume-role-policy-document file://lambda-trust.json";
+            if (!role.attached.length) return "aws iam attach-role-policy --role-name hello-lambda --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
+            if (!a.files["function.zip"]) return "zip function.zip app.py";
+            if (!a.net.fns.some((f) => f.name === "hello")) return CREATE_FN;
+            if (!(a.files["out.json"] ?? "").includes("Captain")) return INVOKE;
+            return "cat out.json";
+        },
+        check: (a, r) => r?.tool === "cat" && r.extra.file === "out.json" && (a.files["out.json"] ?? "").includes("Hello, Captain"),
+        learned: "Lambda pulled your code, ran lambda_handler with the event, and you paid for a few milliseconds. The free tier includes 1 million requests a month. Limits to remember: at most 15 minutes per run, and up to 10 GB of memory.",
+        quiz: { question: "How long can one Lambda invocation run at most?", options: ["15 minutes", "1 hour", "Unlimited"], answer: 0 },
+        solve: ["aws iam create-role --role-name hello-lambda --assume-role-policy-document file://lambda-trust.json", "aws iam attach-role-policy --role-name hello-lambda --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole", "zip function.zip app.py", CREATE_FN, INVOKE, "cat out.json"],
+    },
+    {
+        id: "spot",
+        world: 3,
+        icon: "🎰",
+        title: "Spot Instances",
+        story:
+            "Spot Instances use EC2's spare capacity at a big discount, but EC2 can take them back with a two-minute warning when it needs the capacity. Compare the Spot price for c7i.large with On-Demand (about $0.112/hour), then launch one as Spot and watch what happens.",
+        goal: "Check the Spot price, launch a c7i.large Spot Instance tagged batch-1, and find out why it stopped.",
+        hint: (a) => {
+            if (!a.memo.sawSpotPrice) return "aws ec2 describe-spot-price-history --instance-types c7i.large --query 'SpotPriceHistory[].[AvailabilityZone,SpotPrice]' --output text";
+            const i = named(a, "batch-1", true);
+            if (!i) return RUN_SPOT;
+            return "aws ec2 describe-instances --filters Name=tag:Name,Values=batch-1 --query 'Reservations[].Instances[].[InstanceId,State.Name,StateReason.Code]' --output text";
+        },
+        check: (a, r) => {
+            if (verb(r) === "ec2 describe-spot-price-history") a.memo.sawSpotPrice = true;
+            return !!a.memo.sawSpotPrice && !!(r?.extra?.instances as { id: string; reason?: string }[] | undefined)?.some((i) => i.id === named(a, "batch-1", true)?.id && i.reason === "Server.SpotInstanceTermination");
+        },
+        learned: "About 68% cheaper, then Server.SpotInstanceTermination: EC2 needed the capacity back. Use Spot for work that can stop and restart (batch jobs, CI, rendering, stateless web servers in a mixed group), never for something that must not be interrupted.",
+        quiz: { question: "Spot Instances are a good fit for…", options: ["Fault-tolerant work that can be interrupted", "A database that must never stop", "Long-term licences on dedicated servers"], answer: 0 },
+        solve: ["aws ec2 describe-spot-price-history --instance-types c7i.large --query 'SpotPriceHistory[].[AvailabilityZone,SpotPrice]' --output text", RUN_SPOT, { waitFor: (a) => named(a, "batch-1", true)?.state === "terminated" }, "aws ec2 describe-instances --filters Name=tag:Name,Values=batch-1 --query 'Reservations[].Instances[].[InstanceId,State.Name,StateReason.Code]' --output text"],
+    },
+    {
+        id: "pricing",
+        world: 3,
+        icon: "💲",
+        title: "Pricing models, exam style",
+        story: "EC2 pricing options and the other compute services are exam favourites. Answer 10 questions; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "On-Demand: no commitment. Savings Plans / Reserved: 1 or 3 years, up to ~72% off. Spot: up to 90% off, can be interrupted. Dedicated Hosts: your own physical server (licences). Capacity Reservations: guaranteed capacity in an AZ.",
+        round: { title: "Compute & pricing", pass: 7, ids: ["b-ondemand", "b-ri", "b-sp", "b-spot", "b-dedhost", "b-capres", "b-lambdaprice", "t-beanstalk", "t-lightsail", "t-fargate"] },
+        check: roundDone("pricing", 7),
+        learned: "Match the pricing model to the workload: steady → Savings Plans or Reserved, unpredictable → On-Demand, interruptible → Spot, licences or compliance → Dedicated Hosts.",
+        quiz: { question: "Which gives a discount for committing to a $/hour spend across EC2, Fargate and Lambda?", options: ["Compute Savings Plans", "Spot Instances", "Dedicated Hosts"], answer: 0 },
+        solve: [roundSolve("pricing")],
+    },
+
+    // ================= World 5: Networking =================
+    {
+        id: "defaultvpc",
+        world: 4,
+        icon: "🏘",
+        title: "The default VPC",
+        story: "A VPC (Virtual Private Cloud) is your own private network in a Region. Every Region comes with a default VPC (172.31.0.0/16) with one public subnet per Availability Zone, which is where web-1 ran. Look at it.",
+        goal: "Describe your VPCs, then the subnets of the default VPC.",
+        hint: (a) => (a.memo.sawVpcs ? `aws ec2 describe-subnets --filters Name=vpc-id,Values=${defaultVpc(a)?.id} --query 'Subnets[].[SubnetId,AvailabilityZone,CidrBlock,MapPublicIpOnLaunch]' --output text` : "aws ec2 describe-vpcs --query 'Vpcs[].[VpcId,CidrBlock,IsDefault]' --output text"),
+        check: (a, r) => {
+            if (verb(r) === "ec2 describe-vpcs") a.memo.sawVpcs = true;
+            return !!a.memo.sawVpcs && verb(r) === "ec2 describe-subnets" && !!r?.ok;
+        },
+        learned: "One subnet per AZ, each a /20 slice of 172.31.0.0/16, all giving instances public IPs. Handy for experiments; for real workloads you design your own VPC with public and private subnets.",
+        quiz: { question: "A subnet lives in…", options: ["One Availability Zone", "Every AZ of the Region", "One edge location"], answer: 0 },
+        solve: ["aws ec2 describe-vpcs --query 'Vpcs[].[VpcId,CidrBlock,IsDefault]' --output text", (a) => `aws ec2 describe-subnets --filters Name=vpc-id,Values=${defaultVpc(a)!.id} --query 'Subnets[].[SubnetId,AvailabilityZone,CidrBlock,MapPublicIpOnLaunch]' --output text`],
+    },
+    {
+        id: "myvpc",
+        world: 4,
+        icon: "🏗",
+        title: "Your own VPC",
+        story: "Build the shop's network: a VPC with 10.0.0.0/16, a public subnet 10.0.1.0/24 for things the internet reaches (web servers, load balancers), and a private subnet 10.0.2.0/24 for things it mustn't (application servers, databases). Both in ap-northeast-1a.",
+        goal: "Create the VPC shop-vpc, the subnet public-a and the subnet private-a.",
+        hint: (a) => {
+            const v = shopVpc(a);
+            if (!v) return "aws ec2 create-vpc --cidr-block 10.0.0.0/16 --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=shop-vpc}]'";
+            if (!sub(a, "public-a")) return `aws ec2 create-subnet --vpc-id ${v.id} --cidr-block 10.0.1.0/24 --availability-zone ap-northeast-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=public-a}]'`;
+            return `aws ec2 create-subnet --vpc-id ${v.id} --cidr-block 10.0.2.0/24 --availability-zone ap-northeast-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=private-a}]'`;
+        },
+        check: (a) => !!shopVpc(a) && !!sub(a, "public-a") && !!sub(a, "private-a"),
+        learned: "Both subnets are private for now: \"public\" isn't a setting, it's a route. A new VPC gets a main route table (only the local route), a default network ACL (allows all) and a default security group.",
+        quiz: { question: "What does a /24 subnet give you?", options: ["256 addresses (251 usable: AWS reserves 5)", "24 addresses", "65,536 addresses"], answer: 0 },
+        solve: ["aws ec2 create-vpc --cidr-block 10.0.0.0/16 --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=shop-vpc}]'", (a) => `aws ec2 create-subnet --vpc-id ${shopVpc(a)!.id} --cidr-block 10.0.1.0/24 --availability-zone ap-northeast-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=public-a}]'`, (a) => `aws ec2 create-subnet --vpc-id ${shopVpc(a)!.id} --cidr-block 10.0.2.0/24 --availability-zone ap-northeast-1a --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=private-a}]'`],
+    },
+    {
+        id: "igw",
+        world: 4,
+        icon: "🚪",
+        title: "A door to the internet",
+        story: "A subnet is public when its route table sends internet traffic (0.0.0.0/0) to an internet gateway. Create the gateway, attach it to shop-vpc, make a route table with that route, associate it with public-a, and let public-a give instances public IPs.",
+        goal: "Make public-a a public subnet.",
+        hint: (a) => {
+            const v = shopVpc(a)!;
+            const g = a.net.igws.find((x) => x.vpcId === v.id) ?? a.net.igws.find((x) => !x.vpcId);
+            if (!g) return "aws ec2 create-internet-gateway";
+            if (!g.vpcId) return `aws ec2 attach-internet-gateway --internet-gateway-id ${g.id} --vpc-id ${v.id}`;
+            const rt = publicRt(a);
+            if (!rt) return `aws ec2 create-route-table --vpc-id ${v.id} --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=public-rt}]'`;
+            if (!rt.routes.some((r) => r.dest === "0.0.0.0/0")) return `aws ec2 create-route --route-table-id ${rt.id} --destination-cidr-block 0.0.0.0/0 --gateway-id ${g.id}`;
+            if (!rt.subnets.includes(sub(a, "public-a")!.id)) return `aws ec2 associate-route-table --route-table-id ${rt.id} --subnet-id ${sub(a, "public-a")!.id}`;
+            return `aws ec2 modify-subnet-attribute --subnet-id ${sub(a, "public-a")!.id} --map-public-ip-on-launch`;
+        },
+        check: (a) => !!sub(a, "public-a") && isPublic(a, sub(a, "public-a")!.id) && sub(a, "public-a")!.mapPublicIp && !isPublic(a, sub(a, "private-a")!.id),
+        learned: "public-a now routes 0.0.0.0/0 to the internet gateway; private-a still uses the main route table with only the local route. An internet gateway is free, scales by itself and is highly available.",
+        quiz: { question: "What makes a subnet public?", options: ["A route to an internet gateway in its route table", "Its name", "A NAT gateway inside it"], answer: 0 },
+        solve: [
+            "aws ec2 create-internet-gateway",
+            (a) => `aws ec2 attach-internet-gateway --internet-gateway-id ${a.net.igws.find((x) => !x.vpcId)!.id} --vpc-id ${shopVpc(a)!.id}`,
+            (a) => `aws ec2 create-route-table --vpc-id ${shopVpc(a)!.id} --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=public-rt}]'`,
+            (a) => `aws ec2 create-route --route-table-id ${publicRt(a)!.id} --destination-cidr-block 0.0.0.0/0 --gateway-id ${a.net.igws.find((x) => x.vpcId === shopVpc(a)!.id)!.id}`,
+            (a) => `aws ec2 associate-route-table --route-table-id ${publicRt(a)!.id} --subnet-id ${sub(a, "public-a")!.id}`,
+            (a) => `aws ec2 modify-subnet-attribute --subnet-id ${sub(a, "public-a")!.id} --map-public-ip-on-launch`,
+        ],
+    },
+    {
+        id: "sg",
+        world: 4,
+        icon: "🧱",
+        title: "Security groups",
+        story:
+            "A security group is a stateful firewall around each instance: it only has allow rules, and replies to allowed traffic are allowed automatically. A new one allows no inbound traffic. Launch web-2 in public-a with a new web-sg, try it from your laptop, then open port 80.",
+        goal: "Create web-sg, launch web-2 in public-a with it, see curl time out, allow TCP 80 from anywhere, and load the page.",
+        hint: (a) => {
+            const sg = sgNamed(a, "web-sg");
+            if (!sg) return `aws ec2 create-security-group --group-name web-sg --description "Web servers" --vpc-id ${shopVpc(a)!.id}`;
+            const i = named(a, "web-2");
+            if (!i) return runIn(a, "web-2", "public-a", "web-sg");
+            if (i.state !== "running") return "aws ec2 describe-instances --filters Name=tag:Name,Values=web-2 --query 'Reservations[].Instances[].[State.Name,PublicIpAddress]' --output text";
+            if (!a.memo.web2Timeout && !sg.ingress.length) return `curl http://${i.publicIp}`;
+            if (!sg.ingress.some((r) => r.from <= 80 && r.to >= 80)) return `aws ec2 authorize-security-group-ingress --group-id ${sg.id} --protocol tcp --port 80 --cidr 0.0.0.0/0`;
+            return `curl http://${i.publicIp}`;
+        },
+        check: (a, r) => {
+            const i = named(a, "web-2");
+            if (r?.tool === "curl" && !r.ok && i && r.extra.http?.host === i.publicIp) a.memo.web2Timeout = true;
+            return !!a.memo.web2Timeout && r?.tool === "curl" && r.ok && r.extra.http?.served === i?.id;
+        },
+        learned: "A timeout (not \"connection refused\"): security groups silently drop packets they don't allow. One rule later the page loads. Security groups apply to instances, allow only, and are stateful. For SSH, allow port 22 from your own IP only, or use Session Manager.",
+        quiz: { question: "Can a security group have deny rules?", options: ["No, only allow rules", "Yes", "Only for outbound traffic"], answer: 0 },
+        solve: [
+            (a) => `aws ec2 create-security-group --group-name web-sg --description "Web servers" --vpc-id ${shopVpc(a)!.id}`,
+            (a) => runIn(a, "web-2", "public-a", "web-sg"),
+            { waitFor: (a) => named(a, "web-2")?.state === "running" },
+            (a) => `curl http://${named(a, "web-2")!.publicIp}`,
+            (a) => `aws ec2 authorize-security-group-ingress --group-id ${sgNamed(a, "web-sg")!.id} --protocol tcp --port 80 --cidr 0.0.0.0/0`,
+            (a) => `curl http://${named(a, "web-2")!.publicIp}`,
+        ],
+    },
+    {
+        id: "nacl",
+        world: 4,
+        icon: "🚧",
+        title: "Network ACLs",
+        story:
+            "The security team added a network ACL to public-a, and the shop is down again, even though web-sg allows port 80. NACLs are a second firewall, at the subnet level: stateless, with numbered allow and deny rules checked lowest number first. Find the rule and remove it.",
+        goal: "See the page time out, find the deny rule in the subnet's network ACL, delete it, and load the page again.",
+        setup: (a) => {
+            const s = sub(a, "public-a");
+            if (!s || a.net.nacls.some((n) => n.subnets.includes(s.id))) return;
+            for (const n of a.net.nacls) n.subnets = n.subnets.filter((x) => x !== s.id);
+            a.net.nacls.push({ id: `acl-0${a.hex(16)}`, vpcId: s.vpcId, region: s.region, isDefault: false, subnets: [s.id], entries: [{ num: 90, egress: false, action: "deny", proto: "tcp", from: 80, to: 80, cidr: "0.0.0.0/0" }, { num: 100, egress: false, action: "allow", proto: "-1", from: 0, to: 65535, cidr: "0.0.0.0/0" }, { num: 100, egress: true, action: "allow", proto: "-1", from: 0, to: 65535, cidr: "0.0.0.0/0" }] });
+        },
+        hint: (a) => {
+            const i = named(a, "web-2")!;
+            const n = publicNacl(a);
+            if (!a.memo.naclTimeout) return `curl http://${i.publicIp}`;
+            if (n?.entries.some((e) => e.num === 90 && !e.egress)) return a.memo.sawNacl ? `aws ec2 delete-network-acl-entry --network-acl-id ${n.id} --rule-number 90 --ingress` : `aws ec2 describe-network-acls --filters Name=association.subnet-id,Values=${sub(a, "public-a")!.id}`;
+            return `curl http://${i.publicIp}`;
+        },
+        check: (a, r) => {
+            if (r?.tool === "curl" && !r.ok && publicNacl(a)?.entries.some((e) => e.num === 90)) a.memo.naclTimeout = true;
+            if (verb(r) === "ec2 describe-network-acls") a.memo.sawNacl = true;
+            return !!a.memo.naclTimeout && r?.tool === "curl" && r.ok && r.extra.http?.served === named(a, "web-2")?.id;
+        },
+        learned: "Rule 90 (deny TCP 80) came before rule 100 (allow all), so it won. NACLs are stateless: if you restrict them, allow the replies too (outbound TCP 1024-65535). Most teams leave NACLs open and do their filtering with security groups.",
+        quiz: { question: "Network ACLs are…", options: ["Stateless and applied to subnets", "Stateful and applied to instances", "Only for IPv6"], answer: 0 },
+        solve: [(a) => `curl http://${named(a, "web-2")!.publicIp}`, (a) => `aws ec2 describe-network-acls --filters Name=association.subnet-id,Values=${sub(a, "public-a")!.id}`, (a) => `aws ec2 delete-network-acl-entry --network-acl-id ${publicNacl(a)!.id} --rule-number 90 --ingress`, (a) => `curl http://${named(a, "web-2")!.publicIp}`],
+    },
+    {
+        id: "nat",
+        world: 4,
+        icon: "↗",
+        title: "Private, but online",
+        story:
+            "The app server app-1 runs in private-a with no public IP: the internet can't reach it, good. But it can't download updates either. A NAT gateway, placed in a public subnet, lets private instances connect out without being reachable. Prove it with Reachability Analyzer, before and after.",
+        goal: "Analyze app-1 → the internet gateway on 443 (no path), add a NAT gateway and a private route table, and analyze again (path found).",
+        setup: (a) => {
+            if (named(a, "app-1") || !sub(a, "private-a")) return;
+            const s = sub(a, "private-a")!;
+            const sg = a.net.sgs.find((g) => g.vpcId === s.vpcId && g.name === "default")!;
+            const r = launchInstance(a, { region: s.region, type: "t3.small", ami: AL2023, subnetId: s.id, sgIds: [sg.id], tags: { Name: "app-1" } });
+            if (!("code" in r)) r.state = "running";
+        },
+        hint: (a) => {
+            const app = named(a, "app-1")!;
+            const igw = a.net.igws.find((g) => g.vpcId === shopVpc(a)!.id)!;
+            const path = a.net.insightPaths.find((p) => p.source === app.id && p.destination === igw.id);
+            if (!path) return `aws ec2 create-network-insights-path --source ${app.id} --destination ${igw.id} --protocol tcp --destination-port 443`;
+            const runs = a.net.analyses.filter((x) => x.pathId === path.id);
+            if (!runs.length) return `aws ec2 start-network-insights-analysis --network-insights-path-id ${path.id}`;
+            if (!a.memo.sawNoPath) return `aws ec2 describe-network-insights-analyses --network-insights-analysis-ids ${runs[runs.length - 1].id}`;
+            const eip = a.net.eips.find((e) => !e.associated);
+            const nat = a.net.nats.find((n) => n.vpcId === shopVpc(a)!.id && n.state !== "deleted");
+            if (!nat && !eip) return "aws ec2 allocate-address --domain vpc";
+            if (!nat) return `aws ec2 create-nat-gateway --subnet-id ${sub(a, "public-a")!.id} --allocation-id ${eip!.allocationId}`;
+            if (nat.state !== "available") return "aws ec2 describe-nat-gateways --query 'NatGateways[].[NatGatewayId,State]' --output text";
+            const prt = privateRt(a);
+            if (!prt) return `aws ec2 create-route-table --vpc-id ${shopVpc(a)!.id} --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=private-rt}]'`;
+            if (!prt.routes.some((r) => r.dest === "0.0.0.0/0")) return `aws ec2 create-route --route-table-id ${prt.id} --destination-cidr-block 0.0.0.0/0 --nat-gateway-id ${nat.id}`;
+            if (!prt.subnets.includes(sub(a, "private-a")!.id)) return `aws ec2 associate-route-table --route-table-id ${prt.id} --subnet-id ${sub(a, "private-a")!.id}`;
+            const last = runs[runs.length - 1];
+            if (last.started < (a.memo.natRouteAt ?? Infinity) || !last.result) return last.result && last.started >= (a.memo.natRouteAt ?? 0) ? `aws ec2 describe-network-insights-analyses --network-insights-analysis-ids ${last.id}` : `aws ec2 start-network-insights-analysis --network-insights-path-id ${path.id}`;
+            return `aws ec2 describe-network-insights-analyses --network-insights-analysis-ids ${last.id}`;
+        },
+        check: (a, r) => {
+            const res = r?.extra?.analyses as { found?: boolean; done: boolean; path?: { source: string; destination: string } }[] | undefined;
+            const app = named(a, "app-1");
+            const prt = privateRt(a);
+            if (prt?.subnets.includes(sub(a, "private-a")?.id ?? "") && prt.routes.some((x) => x.dest === "0.0.0.0/0") && a.memo.natRouteAt === undefined) a.memo.natRouteAt = a.now;
+            const mine = res?.filter((x) => x.done && x.path?.source === app?.id && x.path?.destination.startsWith("igw-"));
+            if (mine?.some((x) => x.found === false)) a.memo.sawNoPath = true;
+            return !!a.memo.sawNoPath && !!mine?.some((x) => x.found === true);
+        },
+        learned: "First NO_ROUTE_TO_DESTINATION, then a path through the NAT gateway and the internet gateway. NAT gateways cost money per hour and per GB (look at the cost meter); for AWS services like S3, a VPC endpoint is free (gateway endpoints) and keeps traffic private.",
+        quiz: { question: "Where does a NAT gateway go?", options: ["In a public subnet", "In the private subnet it serves", "Outside the VPC"], answer: 0 },
+        solve: [
+            (a) => `aws ec2 create-network-insights-path --source ${named(a, "app-1")!.id} --destination ${a.net.igws.find((g) => g.vpcId === shopVpc(a)!.id)!.id} --protocol tcp --destination-port 443`,
+            (a) => `aws ec2 start-network-insights-analysis --network-insights-path-id ${a.net.insightPaths[a.net.insightPaths.length - 1].id}`,
+            { waitFor: (a) => !!a.net.analyses[a.net.analyses.length - 1]?.result },
+            (a) => `aws ec2 describe-network-insights-analyses --network-insights-analysis-ids ${a.net.analyses[a.net.analyses.length - 1].id}`,
+            "aws ec2 allocate-address --domain vpc",
+            (a) => `aws ec2 create-nat-gateway --subnet-id ${sub(a, "public-a")!.id} --allocation-id ${a.net.eips.find((e) => !e.associated)!.allocationId}`,
+            { waitFor: (a) => a.net.nats.some((n) => n.state === "available") },
+            (a) => `aws ec2 create-route-table --vpc-id ${shopVpc(a)!.id} --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=private-rt}]'`,
+            (a) => `aws ec2 create-route --route-table-id ${privateRt(a)!.id} --destination-cidr-block 0.0.0.0/0 --nat-gateway-id ${a.net.nats.find((n) => n.state === "available")!.id}`,
+            (a) => `aws ec2 associate-route-table --route-table-id ${privateRt(a)!.id} --subnet-id ${sub(a, "private-a")!.id}`,
+            (a) => `aws ec2 start-network-insights-analysis --network-insights-path-id ${a.net.insightPaths[a.net.insightPaths.length - 1].id}`,
+            { waitFor: (a) => !!a.net.analyses[a.net.analyses.length - 1]?.result },
+            (a) => `aws ec2 describe-network-insights-analyses --network-insights-analysis-ids ${a.net.analyses[a.net.analyses.length - 1].id}`,
+        ],
+    },
+    {
+        id: "netround",
+        world: 4,
+        icon: "🌐",
+        title: "Networking, exam style",
+        story: "The exam also asks about connecting networks and reaching users fast. Answer 10 questions; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "Route 53: DNS. CloudFront: CDN at the edge. Direct Connect: private dedicated link. Site-to-Site VPN: encrypted over the internet. Transit Gateway: hub for many VPCs. Global Accelerator: static anycast IPs over the AWS network. VPC endpoints: private access to AWS services.",
+        round: { title: "Networking", pass: 7, ids: ["t-public", "t-nat", "t-sgnacl", "t-route53", "t-cloudfront", "t-dx", "t-vpn", "t-tgw", "t-ga", "t-endpoint"] },
+        check: roundDone("netround", 7),
+        learned: "VPC basics plus the connectivity services: you can now say which one solves which problem, a big chunk of the Technology domain.",
+        quiz: { question: "Which is a dedicated, private physical connection from your data center to AWS?", options: ["AWS Direct Connect", "Site-to-Site VPN", "An internet gateway"], answer: 0 },
+        solve: [roundSolve("netround")],
+    },
+
+    // ================= World 6: Scaling & availability =================
+    {
+        id: "alb",
+        world: 5,
+        icon: "⚖",
+        title: "A load balancer needs two AZs",
+        story:
+            "One web server in one AZ is a single point of failure. An Application Load Balancer spreads traffic across healthy servers in several AZs, and AWS insists on at least two. Create its security group (HTTP from anywhere), try with just public-a, then add a second public subnet in ap-northeast-1c.",
+        goal: "Create alb-sg, see the one-subnet load balancer fail, add public-b (10.0.3.0/24, ap-northeast-1c, public), and create shop-alb in both.",
+        hint: (a) => {
+            const v = shopVpc(a)!;
+            const sg = sgNamed(a, "alb-sg");
+            if (!sg) return `aws ec2 create-security-group --group-name alb-sg --description "Load balancer" --vpc-id ${v.id}`;
+            if (!sg.ingress.length) return `aws ec2 authorize-security-group-ingress --group-id ${sg.id} --protocol tcp --port 80 --cidr 0.0.0.0/0`;
+            if (!a.memo.albTwoAz && !lb(a)) return `aws elbv2 create-load-balancer --name shop-alb --subnets ${sub(a, "public-a")!.id} --security-groups ${sg.id}`;
+            const pb = sub(a, "public-b");
+            if (!pb) return `aws ec2 create-subnet --vpc-id ${v.id} --cidr-block 10.0.3.0/24 --availability-zone ap-northeast-1c --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=public-b}]'`;
+            if (!publicRt(a)!.subnets.includes(pb.id)) return `aws ec2 associate-route-table --route-table-id ${publicRt(a)!.id} --subnet-id ${pb.id}`;
+            if (!pb.mapPublicIp) return `aws ec2 modify-subnet-attribute --subnet-id ${pb.id} --map-public-ip-on-launch`;
+            return `aws elbv2 create-load-balancer --name shop-alb --subnets ${sub(a, "public-a")!.id} ${pb.id} --security-groups ${sg.id}`;
+        },
+        check: (a, r) => {
+            if (verb(r) === "elbv2 create-load-balancer" && r?.extra.error === "ValidationError") a.memo.albTwoAz = true;
+            return !!a.memo.albTwoAz && !!lb(a) && lb(a)!.subnets.length >= 2;
+        },
+        learned: "\"At least two subnets in two different Availability Zones\". The load balancer itself runs in both AZs, so losing one doesn't take it down. It takes a minute to provision; its DNS name is how users reach it.",
+        quiz: { question: "Why does an ALB need subnets in two AZs?", options: ["So it stays available if one AZ fails", "To double the price", "Because one subnet can't hold it"], answer: 0 },
+        solve: [
+            (a) => `aws ec2 create-security-group --group-name alb-sg --description "Load balancer" --vpc-id ${shopVpc(a)!.id}`,
+            (a) => `aws ec2 authorize-security-group-ingress --group-id ${sgNamed(a, "alb-sg")!.id} --protocol tcp --port 80 --cidr 0.0.0.0/0`,
+            (a) => `aws elbv2 create-load-balancer --name shop-alb --subnets ${sub(a, "public-a")!.id} --security-groups ${sgNamed(a, "alb-sg")!.id}`,
+            (a) => `aws ec2 create-subnet --vpc-id ${shopVpc(a)!.id} --cidr-block 10.0.3.0/24 --availability-zone ap-northeast-1c --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=public-b}]'`,
+            (a) => `aws ec2 associate-route-table --route-table-id ${publicRt(a)!.id} --subnet-id ${sub(a, "public-b")!.id}`,
+            (a) => `aws ec2 modify-subnet-attribute --subnet-id ${sub(a, "public-b")!.id} --map-public-ip-on-launch`,
+            (a) => `aws elbv2 create-load-balancer --name shop-alb --subnets ${sub(a, "public-a")!.id} ${sub(a, "public-b")!.id} --security-groups ${sgNamed(a, "alb-sg")!.id}`,
+        ],
+    },
+    {
+        id: "targets",
+        world: 5,
+        icon: "🎯",
+        title: "Targets and a listener",
+        story:
+            "The load balancer sends traffic to a target group, and checks each target's health. Launch web-3 in public-b, create the target group web-tg, register web-2 and web-3, and add a listener on port 80. Then curl the load balancer a few times.",
+        goal: "Get two different servers answering through the load balancer.",
+        hint: (a) => {
+            if (!named(a, "web-3")) return runIn(a, "web-3", "public-b", "web-sg");
+            const t = tg(a);
+            if (!t) return `aws elbv2 create-target-group --name web-tg --protocol HTTP --port 80 --vpc-id ${shopVpc(a)!.id} --health-check-path /`;
+            if (t.targets.length < 2) return `aws elbv2 register-targets --target-group-arn ${t.arn} --targets Id=${named(a, "web-2")!.id} Id=${named(a, "web-3")!.id}`;
+            if (!lb(a)!.listeners.length) return `aws elbv2 create-listener --load-balancer-arn ${lb(a)!.arn} --protocol HTTP --port 80 --default-actions Type=forward,TargetGroupArn=${t.arn}`;
+            if (!(a.memo.sawHealthy ?? false)) return `aws elbv2 describe-target-health --target-group-arn ${t.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]' --output text`;
+            return `curl http://${lb(a)!.dns}`;
+        },
+        check: (a, r) => {
+            if ((r?.extra?.health as { state: string }[] | undefined)?.filter((h) => h.state === "healthy").length === 2) a.memo.sawHealthy = true;
+            if (r?.tool === "curl" && r.ok && r.extra.http?.host === lb(a)?.dns) a.memo.albServed = [...new Set([...(a.memo.albServed ?? []), r.extra.http.served])];
+            return (a.memo.albServed?.length ?? 0) >= 2;
+        },
+        learned: "web-2 (1a) and web-3 (1c) took turns. Their security group allows port 80 from anywhere; a tighter setup allows it only from alb-sg, so the servers can't be reached around the load balancer.",
+        quiz: { question: "Which load balancer works at the HTTP level (paths, host names)?", options: ["Application Load Balancer", "Network Load Balancer", "Gateway Load Balancer"], answer: 0 },
+        solve: [
+            (a) => runIn(a, "web-3", "public-b", "web-sg"),
+            { waitFor: (a) => named(a, "web-3")?.state === "running" },
+            (a) => `aws elbv2 create-target-group --name web-tg --protocol HTTP --port 80 --vpc-id ${shopVpc(a)!.id} --health-check-path /`,
+            (a) => `aws elbv2 register-targets --target-group-arn ${tg(a)!.arn} --targets Id=${named(a, "web-2")!.id} Id=${named(a, "web-3")!.id}`,
+            (a) => `aws elbv2 create-listener --load-balancer-arn ${lb(a)!.arn} --protocol HTTP --port 80 --default-actions Type=forward,TargetGroupArn=${tg(a)!.arn}`,
+            { waitFor: (a) => lb(a)?.state === "active" && a.now - (named(a, "web-3")?.changedAt ?? a.now) > 8 },
+            (a) => `aws elbv2 describe-target-health --target-group-arn ${tg(a)!.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]' --output text`,
+            (a) => `curl http://${lb(a)!.dns}`,
+            (a) => `curl http://${lb(a)!.dns}`,
+        ],
+    },
+    {
+        id: "health",
+        world: 5,
+        icon: "🩺",
+        title: "Health checks",
+        story: "web-3's web server just crashed, but the instance is still running. The load balancer notices through its health checks and stops sending it traffic. Find the unhealthy target, then reboot it, which restarts the web server.",
+        goal: "Find the unhealthy target, reboot it, and see both targets healthy again.",
+        setup: (a) => {
+            const i = named(a, "web-3");
+            if (i) i.webDown = true;
+        },
+        hint: (a) => {
+            const t = tg(a)!;
+            if (!a.memo.sawUnhealthy) return `aws elbv2 describe-target-health --target-group-arn ${t.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State,TargetHealth.Reason]' --output text`;
+            if (named(a, "web-3")!.webDown) return `aws ec2 reboot-instances --instance-ids ${named(a, "web-3")!.id}`;
+            return `aws elbv2 describe-target-health --target-group-arn ${t.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]' --output text`;
+        },
+        check: (a, r) => {
+            const hs = r?.extra?.health as { id: string; state: string }[] | undefined;
+            if (hs?.some((h) => h.id === named(a, "web-3")?.id && h.state === "unhealthy")) a.memo.sawUnhealthy = true;
+            return !!a.memo.sawUnhealthy && !!hs && hs.length >= 2 && hs.every((h) => h.state === "healthy");
+        },
+        learned: "unhealthy (Target.FailedHealthChecks) while the app was down: users only reached web-2. Health checks are what make load balancing safe. An Auto Scaling group can use the same checks to replace bad instances by itself, which is next.",
+        quiz: { question: "A target fails its health checks. The ALB…", options: ["Stops sending it traffic", "Terminates it", "Sends it more traffic"], answer: 0 },
+        solve: [(a) => `aws elbv2 describe-target-health --target-group-arn ${tg(a)!.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State,TargetHealth.Reason]' --output text`, (a) => `aws ec2 reboot-instances --instance-ids ${named(a, "web-3")!.id}`, { waitFor: (a) => a.now - (named(a, "web-3")?.changedAt ?? a.now) > 8 }, (a) => `aws elbv2 describe-target-health --target-group-arn ${tg(a)!.arn} --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]' --output text`],
+    },
+    {
+        id: "asg",
+        world: 5,
+        icon: "♾",
+        title: "Auto Scaling group",
+        story:
+            "Hand-made servers don't heal themselves. An Auto Scaling group keeps a number of instances running from a launch template, across AZs, registered with the target group, and replaces any that fail. lt.json (in Files) describes the instance. Then retire web-2 and web-3.",
+        goal: "Create the launch template web-lt and the group web-asg (min 2, max 6, both public subnets, web-tg, ELB health checks), see 2 instances in service, then terminate web-2 and web-3.",
+        fix: { label: "✏️ Fill in lt.json for me", file: "lt.json", apply: (a) => a.writeFile("lt.json", ltJson(a)) },
+        setup: (a) => {
+            if (a.files["lt.json"] === undefined) a.files["lt.json"] = ltJson(a);
+        },
+        hint: (a) => {
+            if (!a.net.lts.some((l) => l.name === "web-lt")) return "aws ec2 create-launch-template --launch-template-name web-lt --launch-template-data file://lt.json";
+            if (!asg(a)) return createAsg(a);
+            const inService = asgRunning(a).length;
+            if (inService < 2 || !a.memo.sawAsg) return "aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names web-asg --query 'AutoScalingGroups[].Instances[].[InstanceId,AvailabilityZone,LifecycleState]' --output text";
+            const left = ["web-2", "web-3"].map((n) => named(a, n)).filter((i) => i && i.state !== "terminated" && i.state !== "shutting-down");
+            if (left.length) return `aws ec2 terminate-instances --instance-ids ${left.map((i) => i!.id).join(" ")}`;
+            return `curl http://${lb(a)!.dns}`;
+        },
+        check: (a, r) => {
+            if (verb(r) === "autoscaling describe-auto-scaling-groups" && asgRunning(a).length >= 2) a.memo.sawAsg = true;
+            const gone = ["web-2", "web-3"].every((n) => { const i = named(a, n, true); return !i || i.state === "terminated" || i.state === "shutting-down"; });
+            return !!a.memo.sawAsg && gone && r?.tool === "curl" && r.ok && !!a.net.instances.find((i) => i.id === r.extra.http?.served)?.asg;
+        },
+        learned: "Two instances, one per AZ (Auto Scaling balances them), registered with web-tg, and the site kept working with web-2 and web-3 gone. From now on you change the launch template, not individual servers.",
+        quiz: { question: "An Auto Scaling group keeps the number of instances at…", options: ["The desired capacity, between min and max", "Always the maximum", "Whatever was launched by hand"], answer: 0 },
+        solve: ["aws ec2 create-launch-template --launch-template-name web-lt --launch-template-data file://lt.json", (a) => createAsg(a), { waitFor: (a) => asgRunning(a).length >= 2 }, "aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names web-asg --query 'AutoScalingGroups[].Instances[].[InstanceId,AvailabilityZone,LifecycleState]' --output text", (a) => `aws ec2 terminate-instances --instance-ids ${named(a, "web-2")!.id} ${named(a, "web-3")!.id}`, { waitFor: (a) => asgHealthy(a) >= 2 }, (a) => `curl http://${lb(a)!.dns}`],
+    },
+    {
+        id: "selfheal",
+        world: 5,
+        icon: "🩹",
+        title: "Self-healing",
+        story: "Terminate one of web-asg's instances, as if it had died. The group notices it's below its desired capacity and launches a replacement. The scaling activities explain what happened and why.",
+        goal: "Terminate one instance of web-asg, wait for the replacement, and read the scaling activities.",
+        hint: (a) => {
+            if (!a.memo.killedAsg) return `aws ec2 terminate-instances --instance-ids ${asgRunning(a)[0]?.id}`;
+            return "aws autoscaling describe-scaling-activities --auto-scaling-group-name web-asg --max-items 3 --query 'Activities[].[StatusCode,Description]' --output text";
+        },
+        check: (a, r) => {
+            const killed = (r?.extra?.changed as string[] | undefined)?.find((x) => a.net.instances.find((i) => i.id === x)?.asg);
+            if (verb(r) === "ec2 terminate-instances" && killed) a.memo.killedAsg = { id: killed, at: a.now };
+            const k = a.memo.killedAsg as { id: string; at: number } | undefined;
+            return !!k && verb(r) === "autoscaling describe-scaling-activities" && !!asg(a)?.activities.some((x) => x.time >= k.at && x.description.startsWith("Launching a new EC2 instance: i-"));
+        },
+        learned: "\"…in response to a difference between desired and actual capacity, increasing the capacity from 1 to 2.\" No pager, no human. With ELB health checks, a server whose app hangs gets replaced the same way.",
+        quiz: { question: "An instance in an Auto Scaling group fails. What happens?", options: ["The group launches a replacement", "Nothing until you act", "The group is deleted"], answer: 0 },
+        solve: [(a) => `aws ec2 terminate-instances --instance-ids ${asgRunning(a)[0].id}`, { waitFor: (a) => !!asg(a)?.activities.some((x) => x.time >= (a.memo.killedAsg?.at ?? 0) && x.description.startsWith("Launching a new EC2 instance: i-")) }, "aws autoscaling describe-scaling-activities --auto-scaling-group-name web-asg --max-items 3 --query 'Activities[].[StatusCode,Description]' --output text"],
+    },
+    {
+        id: "scaleout",
+        world: 5,
+        icon: "📈",
+        title: "Scale with the load",
+        story:
+            "A sale is coming. Add a target tracking policy that keeps the group's average CPU at 50% (cpu50.json), then send a lot of traffic with hey, a load-testing tool. Watch the group grow by itself. Elasticity: capacity follows demand.",
+        goal: "Add the cpu50 policy, start the load with hey, and see the desired capacity go above 2.",
+        files: { "cpu50.json": CPU50_JSON },
+        hint: (a) => {
+            if (!asg(a)?.policies.length) return "aws autoscaling put-scaling-policy --auto-scaling-group-name web-asg --policy-name cpu50 --policy-type TargetTrackingScaling --target-tracking-configuration file://cpu50.json";
+            if (!a.net.load || a.now >= a.net.load.until) return `hey -z 3m -c 50 http://${lb(a)!.dns}/`;
+            return "aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names web-asg --query 'AutoScalingGroups[].[DesiredCapacity,length(Instances)]' --output text";
+        },
+        check: (a, r) => verb(r) === "autoscaling describe-auto-scaling-groups" && (asg(a)?.desired ?? 0) > 2 && !!asg(a)?.activities.some((x) => /AlarmHigh/.test(x.cause)),
+        learned: "CPU went to ~99%, the AlarmHigh alarm fired, and the group grew to 4 so the average fell back towards 50%. When the load stops, it shrinks again (more slowly, to avoid flapping). You pay for the extra instances only while they run.",
+        quiz: { question: "Adding instances as load grows is called…", options: ["Scaling out (horizontal)", "Scaling up (vertical)", "Failing over"], answer: 0 },
+        solve: ["aws autoscaling put-scaling-policy --auto-scaling-group-name web-asg --policy-name cpu50 --policy-type TargetTrackingScaling --target-tracking-configuration file://cpu50.json", (a) => `hey -z 3m -c 50 http://${lb(a)!.dns}/`, { waitFor: (a) => (asg(a)?.desired ?? 0) > 2 }, "aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names web-asg --query 'AutoScalingGroups[].[DesiredCapacity,length(Instances)]' --output text"],
+    },
+    {
+        id: "azoutage",
+        world: 5,
+        icon: "⚡",
+        title: "Lose an Availability Zone",
+        story:
+            "Is the shop really highly available? AWS Fault Injection Service (FIS) can simulate an AZ power interruption. A template for ap-northeast-1a is ready. Start it, keep curling the load balancer, and watch the group move capacity to ap-northeast-1c.",
+        goal: "Start the AZ experiment and get a page from the load balancer served from ap-northeast-1c while 1a is down.",
+        setup: (a) => {
+            if (!a.net.fisTemplates.length) a.net.fisTemplates.push({ id: "EXT6Vf2kZq9AZ1a", description: "AZ Availability: Power Interruption (ap-northeast-1a, 90s)", az: "ap-northeast-1a", region: "ap-northeast-1", duration: 90 });
+        },
+        hint: (a) => {
+            if (!a.net.experiments.length) return "aws fis list-experiment-templates";
+            return `curl http://${lb(a)!.dns}`;
+        },
+        check: (a, r) => r?.tool === "curl" && r.ok && r.extra.http?.host === lb(a)?.dns && a.net.downAzs["ap-northeast-1a"] !== undefined && a.net.instances.find((i) => i.id === r.extra.http.served)?.az === "ap-northeast-1c",
+        learned: "Instances in 1a lost power; the load balancer stopped using them within seconds and the group launched replacements in 1c (1a had no capacity). Users never saw an error: that's the payoff of spreading across AZs. Test failures on purpose, before they happen for real.",
+        quiz: { question: "The best protection against a whole AZ failing is to…", options: ["Run across several AZs behind a load balancer", "Use a larger instance", "Take more snapshots"], answer: 0 },
+        solve: ["aws fis list-experiment-templates", "aws fis start-experiment --experiment-template-id EXT6Vf2kZq9AZ1a", { waitFor: (a) => a.net.downAzs["ap-northeast-1a"] !== undefined && asgHealthy(a) >= 1 }, (a) => `curl http://${lb(a)!.dns}`, (a) => `curl http://${lb(a)!.dns}`],
+    },
+    {
+        id: "scaleround",
+        world: 5,
+        icon: "🏛",
+        title: "Availability, exam style",
+        story: "Answer 8 questions on load balancing, scaling and resilience; you need 6 right.",
+        goal: "Pass the round: 6 of 8 right.",
+        hint: "ELB spreads traffic and checks health. Auto Scaling adds, removes and replaces instances. HA vs fault tolerance. Scale out vs up. Reliability is a Well-Architected pillar.",
+        round: { title: "Scaling & availability", pass: 6, ids: ["t-elb", "t-albnlb", "t-asg", "c-ha", "c-scaleout", "c-reliability", "c-elastic", "t-fis"] },
+        check: roundDone("scaleround", 6),
+        learned: "Load balancers, Auto Scaling and multiple AZs are the core of high availability on AWS, and a frequent topic on the exam.",
+        quiz: { question: "Which Well-Architected pillar covers recovering from failure?", options: ["Reliability", "Cost Optimization", "Sustainability"], answer: 0 },
+        solve: [roundSolve("scaleround")],
     },
 ];
 

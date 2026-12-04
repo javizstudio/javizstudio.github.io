@@ -4,3 +4,5 @@ export { AwsShell, HELP, type ExecResult } from "./shell";
 export { awsCli, CONFIG_RULES, type Line } from "./cli";
 export { REGIONS, EXTRA_ZONES, ACCOUNT_ID, azsOf, regionInfo, type RegionInfo } from "./data";
 export { arnOf, evaluate, AWS_MANAGED, type Identity, type PolicyDoc } from "./iam";
+export { isPublicSubnet, INSTANCE_TYPES, type Instance, type NetState } from "./ec2";
+export { launchInstance, publicDns, targetHealth } from "./compute";

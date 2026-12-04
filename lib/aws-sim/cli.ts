@@ -6,6 +6,8 @@ import { DEFAULT_BPA, TAKEN_BUCKETS, isoTime, type AwsAccount, type Bucket } fro
 import { ACCOUNT_ID, EXTRA_ZONES, REGIONS, azsOf, regionInfo } from "./data";
 import { arnOf, parsePolicy, type Identity, type PolicyDoc } from "./iam";
 import { query, toTable, toText } from "./query";
+import { autoscaling, ec2Net, elbv2, fis, lambda } from "./cli-compute";
+import { ensureDefaultVpc } from "./compute";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 export type Out = { ok: boolean; lines: Line[]; verb: string; extra: Record<string, any> };
@@ -14,12 +16,12 @@ const err = (text: string): Line => ({ kind: "err", text });
 const info = (text: string): Line => ({ kind: "info", text });
 
 export const CLI_VERSION = "aws-cli/2.24.5 Python/3.12.9 Darwin/24.3.0 exe/arm64";
-const iamTime = (t: number) => isoTime(t).replace("Z", "+00:00");
-const pascal = (op: string) => op.split("-").map((w) => w[0]?.toUpperCase() + w.slice(1)).join("");
+export const iamTime = (t: number) => isoTime(t).replace("Z", "+00:00");
+export const pascal = (op: string) => op.split("-").map((w) => w[0]?.toUpperCase() + w.slice(1)).join("");
 /** Global services don't need a Region */
 const GLOBAL = ["iam", "sts", "s3", "s3api", "configure", "account", "organizations"];
 
-type Flags = Record<string, string[]>;
+export type Flags = Record<string, string[]>;
 function parseFlags(tokens: string[]): { flags: Flags; pos: string[] } {
     const flags: Flags = {};
     const pos: string[] = [];
@@ -40,7 +42,7 @@ function parseFlags(tokens: string[]): { flags: Flags; pos: string[] } {
     return { flags, pos };
 }
 /** "Name=zone-type,Values=local-zone" or "BlockPublicAcls=true,IgnorePublicAcls=true" */
-const shorthand = (s: string): Record<string, string> => Object.fromEntries(s.split(",").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+export const shorthand = (s: string): Record<string, string> => Object.fromEntries(s.split(",").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
 
 type Who = { id: Identity; keyId?: string; mfa: boolean; profile: string; session?: string };
 
@@ -143,9 +145,10 @@ export function awsCli(a: AwsAccount, argv: string[]): Out {
         log: (name, resources = [], params) => a.record({ name, source: `${svc === "s3api" ? "s3" : svc}.amazonaws.com`, region, identity: who.id, accessKey: who.keyId, readOnly: false, resources, params }),
     };
 
-    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice };
+    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice, elbv2, autoscaling, lambda, fis };
+    if (["ec2", "elbv2", "autoscaling"].includes(svc)) ensureDefaultVpc(a, region);
     const h = handlers[svc];
-    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | cloudtrail | configservice | configure | ec2 | guardduty | iam | kms | s3 | s3api | secretsmanager | sts (and more in later worlds)`);
+    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | autoscaling | cloudtrail | configservice | configure | ec2 | elbv2 | fis | guardduty | iam | kms | lambda | s3 | s3api | secretsmanager | sts (and more in later worlds)`);
     const r = h(ctx, op);
     if ("verb" in r) return r;
     a.touch();
@@ -164,7 +167,7 @@ export function awsCli(a: AwsAccount, argv: string[]): Out {
     return res(true, lines, { ...(r.extra ?? {}), data: r.data, region, identity: who.id, profile });
 }
 
-type Ctx = {
+export type Ctx = {
     a: AwsAccount;
     who: Who;
     region: string;
@@ -177,12 +180,12 @@ type Ctx = {
     need: (action: string, resource: string, resourcePolicy?: { name: string; doc: PolicyDoc }) => Out | undefined;
     log: (name: string, resources?: { type: string; name: string }[], params?: Record<string, unknown>) => void;
 };
-type R = Out | { data: any; extra?: Record<string, any>; lines?: Line[] };
-const required = (c: Ctx, ...keys: string[]): Out | undefined => {
+export type R = Out | { data: any; extra?: Record<string, any>; lines?: Line[] };
+export const required = (c: Ctx, ...keys: string[]): Out | undefined => {
     const miss = keys.filter((k) => !c.one(k));
     return miss.length ? { ok: false, verb: c.opName, lines: [err(`aws: error: the following arguments are required: ${miss.map((k) => "--" + k).join(", ")}`)], extra: {} } : undefined;
 };
-const unknownOp = (c: Ctx, svc: string, op: string): Out => ({ ok: false, verb: `${svc} ${op}`, lines: [err(`aws: error: argument operation: Invalid choice: '${op}' (this practice CLI doesn't have it yet)`)], extra: {} });
+export const unknownOp = (c: Ctx, svc: string, op: string): Out => ({ ok: false, verb: `${svc} ${op}`, lines: [err(`aws: error: argument operation: Invalid choice: '${op}' (this practice CLI doesn't have it yet)`)], extra: {} });
 
 // ---------- configure ----------
 function configure(a: AwsAccount, op: string, rest: string[], flags: Flags, profile: string, res: (ok: boolean, lines: Line[], extra?: Record<string, any>) => Out): Out {
@@ -231,7 +234,7 @@ function sts(c: Ctx, op: string): R {
     }
     return unknownOp(c, "sts", op);
 }
-const hashId = (s: string) => {
+export const hashId = (s: string) => {
     let h = 7;
     for (const ch of s) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
     return (h.toString(36).toUpperCase() + "QW3RTY7UIOPAS2DF").slice(0, 17);
@@ -288,7 +291,7 @@ function ec2(c: Ctx, op: string): R {
         if (zn) zones = zones.filter((z) => zn.includes(z.ZoneName));
         return { data: { AvailabilityZones: zones }, extra: { zones: zones.map((z) => ({ name: z.ZoneName, type: z.ZoneType })), region } };
     }
-    return unknownOp(c, "ec2", op);
+    return ec2Net(c, op);
 }
 
 // ---------- iam ----------

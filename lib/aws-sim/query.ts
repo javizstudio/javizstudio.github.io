@@ -1,24 +1,65 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// --query (a small part of JMESPath) and --output json|text|table, like the AWS CLI.
-// Supported: a.b, a[0], a[], a[*], a[?k=='v'], a[?k!='v'], length(expr), and projections that continue after [].
+// --query (a useful part of JMESPath) and --output json|text|table, like the AWS CLI.
+// Supported: a.b, a[0], a[-1], a[], a[*], a[?k=='v'], a[?k!='v'], multiselect lists [x, y.z, w[0].v], length(expr),
+// and projections that continue after [] (Reservations[].Instances[].InstanceId).
 
 type Seg = { name?: string; index?: number; project?: boolean; filter?: { key: string; op: "==" | "!="; value: string }; pick?: string[] };
 
+/** Split on commas that aren't inside brackets */
+function splitTop(s: string): string[] {
+    const out: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of s) {
+        if (ch === "[" || ch === "(") depth++;
+        if (ch === "]" || ch === ")") depth--;
+        if (ch === "," && depth === 0) {
+            out.push(cur.trim());
+            cur = "";
+        } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+
 function parsePath(expr: string): Seg[] {
     const segs: Seg[] = [];
-    const re = /([A-Za-z_][\w]*)|\[([\w.]+(?:\s*,\s*[\w.]+)+)\]|\[(\*|\d+|\?\s*([\w.]+)\s*(==|!=)\s*['`"]?([^'`"\]]*)['`"]?\s*)?\]|\./g;
-    let m: RegExpExecArray | null;
-    let pos = 0;
-    while ((m = re.exec(expr))) {
-        if (m.index !== pos) throw new Error(`Bad value for --query ${expr}: invalid token`);
-        pos = re.lastIndex;
-        if (m[1]) segs.push({ name: m[1] });
-        else if (m[2]) segs.push({ pick: m[2].split(",").map((x) => x.trim()) });
-        else if (m[0] === "[]" || m[3] === "*") segs.push({ project: true });
-        else if (m[3] && /^\d+$/.test(m[3])) segs.push({ index: Number(m[3]) });
-        else if (m[4]) segs.push({ project: true, filter: { key: m[4], op: m[5] as "==" | "!=", value: m[6] } });
+    const bad = () => new Error(`Bad value for --query ${expr}: invalid token`);
+    let i = 0;
+    while (i < expr.length) {
+        const ch = expr[i];
+        if (ch === ".") {
+            i++;
+            continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+            const m = /^[A-Za-z_][\w]*/.exec(expr.slice(i))!;
+            segs.push({ name: m[0] });
+            i += m[0].length;
+            continue;
+        }
+        if (ch === "[") {
+            // find the matching bracket
+            let depth = 0;
+            let j = i;
+            for (; j < expr.length; j++) {
+                if (expr[j] === "[") depth++;
+                if (expr[j] === "]" && --depth === 0) break;
+            }
+            if (j >= expr.length) throw bad();
+            const inner = expr.slice(i + 1, j).trim();
+            i = j + 1;
+            if (inner === "" || inner === "*") segs.push({ project: true });
+            else if (/^-?\d+$/.test(inner)) segs.push({ index: Number(inner) });
+            else if (inner.startsWith("?")) {
+                const f = /^\?\s*([\w.]+)\s*(==|!=)\s*['`"]?([^'`"]*)['`"]?\s*$/.exec(inner);
+                if (!f) throw bad();
+                segs.push({ project: true, filter: { key: f[1], op: f[2] as "==" | "!=", value: f[3] } });
+            } else segs.push({ pick: splitTop(inner) });
+            continue;
+        }
+        throw bad();
     }
-    if (pos !== expr.length) throw new Error(`Bad value for --query ${expr}: invalid token`);
     return segs;
 }
 
@@ -29,16 +70,17 @@ function evalSegs(v: any, segs: Seg[]): any {
     for (let i = 0; i < segs.length; i++) {
         const s = segs[i];
         if (cur == null) return null;
-        if (s.pick) cur = s.pick.map((k) => get(cur, k) ?? null);
+        if (s.pick) cur = s.pick.map((e) => query(cur, e));
         else if (s.name !== undefined) cur = cur[s.name];
-        else if (s.index !== undefined) cur = Array.isArray(cur) ? cur[s.index] : null;
+        else if (s.index !== undefined) cur = Array.isArray(cur) ? cur[s.index < 0 ? cur.length + s.index : s.index] : null;
         else if (s.project) {
             if (!Array.isArray(cur)) return null;
-            let list = cur;
-            if (s.filter) list = list.filter((x) => (String(get(x, s.filter!.key)) === s.filter!.value) === (s.filter!.op === "=="));
+            let items = cur;
+            if (s.filter) items = items.filter((x) => (String(get(x, s.filter!.key)) === s.filter!.value) === (s.filter!.op === "=="));
             const rest = segs.slice(i + 1);
-            const mapped = list.map((x) => evalSegs(x, rest)).filter((x) => x !== null && x !== undefined);
-            return mapped.flatMap((x) => (Array.isArray(x) && rest.some((r) => r.project) ? x : [x]));
+            const mapped = items.map((x) => evalSegs(x, rest)).filter((x) => x !== null && x !== undefined);
+            // a projection after a projection flattens one level (Reservations[].Instances[].Id)
+            return rest.some((r) => r.project && !r.filter) ? mapped.flat() : mapped;
         }
     }
     return cur === undefined ? null : cur;
@@ -60,6 +102,8 @@ export function toText(v: any): string[] {
     if (typeof v !== "object") return [String(v)];
     if (Array.isArray(v)) {
         if (v.every((x) => x === null || typeof x !== "object")) return [v.map((x) => (x === null ? "None" : String(x))).join("\t")];
+        // A row of a multiselect: scalars and short lists side by side
+        if (v.every((x) => x === null || typeof x !== "object" || (Array.isArray(x) && x.every((y) => typeof y !== "object")))) return [v.map((x) => (x === null ? "None" : Array.isArray(x) ? x.join("\t") : String(x))).join("\t")];
         return v.flatMap((x) => toText(x));
     }
     const scalars = Object.values(v).filter((x) => x === null || typeof x !== "object");

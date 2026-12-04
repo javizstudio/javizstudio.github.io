@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // The pretend AWS account: IAM, S3, security services, CloudTrail and the profiles in ~/.aws on your laptop.
 
-import { ACCOUNT_ID, REGIONS } from "./data";
+import { ACCOUNT_ID, REGIONS, isoTime } from "./data";
+import { newNet, type NetState } from "./ec2";
+import { tickNet } from "./compute";
 import { AWS_MANAGED, arnOf, evaluate, type Decision, type Identity, type ManagedPolicy, type PolicyDoc } from "./iam";
 
 export type AccessKey = { id: string; secret: string; owner: Identity; status: "Active" | "Inactive"; created: number; lastUsed?: number };
@@ -29,8 +31,7 @@ export type TrailEvent = { id: string; time: number; name: string; source: strin
 export type Finding = { id: string; type: string; severity: number; title: string; description: string; resource: string; created: number; region: string };
 
 export const DEFAULT_BPA = { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true };
-const nowIso = (t: number) => new Date(Date.UTC(2025, 2, 3, 9, 0, 0) + t * 1000).toISOString().replace(/\.\d+Z$/, "Z");
-export const isoTime = nowIso;
+export { isoTime };
 
 export class AwsAccount {
     now = 0;
@@ -61,6 +62,10 @@ export class AwsAccount {
     guardduty: { detectorId?: string; enabledAt?: number; findings: Finding[] } = { findings: [] };
     /** AWS Config: the recorder and the managed rules turned on */
     config: { recording: boolean; rules: string[] } = { recording: false, rules: [] };
+    /** EC2, VPC, load balancers, Auto Scaling, Lambda */
+    net: NetState = newNet();
+    /** Estimated charges so far this month, in USD */
+    cost = 0;
 
     constructor(opts: { seed?: number } = {}) {
         let a = (opts.seed ?? Math.floor(Math.random() * 1e9)) >>> 0;
@@ -97,6 +102,7 @@ export class AwsAccount {
             this.guardduty.findings.push(...(this.memo.pendingFindings as Finding[]).map((f) => ({ ...f, created: this.now })));
             this.memo.pendingFindings = undefined;
         }
+        tickNet(this);
         this.touch();
     }
     hex(n: number, chars = "0123456789abcdef") {

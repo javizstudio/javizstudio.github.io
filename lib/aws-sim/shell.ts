@@ -3,6 +3,7 @@
 import { tokenize } from "@/lib/k8s-sim";
 import { awsCli, CLI_VERSION, type Line, type Out } from "./cli";
 import type { AwsAccount } from "./account";
+import { curlUrl } from "./compute";
 
 export type ExecResult = Out & { raw: string; tool: string; args: string[]; clear?: boolean };
 
@@ -19,6 +20,12 @@ export const HELP: Line[] = [
     out("  S3:        aws s3 ls   aws s3 mb s3://name   aws s3 cp file s3://name/   aws s3api get-public-access-block --bucket name"),
     out("  Security:  aws cloudtrail lookup-events   aws kms create-key   aws secretsmanager create-secret   aws guardduty create-detector --enable"),
     out("             aws configservice describe-compliance-by-config-rule"),
+    out("  EC2:       aws ec2 describe-images --owners amazon   aws ec2 run-instances --image-id AMI --instance-type t3.micro   aws ec2 describe-instances"),
+    out("  VPC:       aws ec2 create-vpc|create-subnet|create-internet-gateway|create-route-table|create-route|create-security-group|create-nat-gateway"),
+    out("             aws ec2 create-network-insights-path … (Reachability Analyzer)   curl http://PUBLIC-IP   curl http://ALB-DNS"),
+    out("  Scaling:   aws elbv2 create-load-balancer|create-target-group|register-targets|create-listener|describe-target-health"),
+    out("             aws autoscaling create-auto-scaling-group|describe-scaling-activities|put-scaling-policy   hey -z 3m http://ALB-DNS   sleep 20"),
+    out("  Lambda:    zip function.zip app.py   aws lambda create-function …   aws lambda invoke --function-name hello out.json"),
     out("  Output:    --output json|text|table   --query 'Regions[].RegionName'   --profile NAME   --region NAME"),
     out("  Laptop:    ls   cat <file>   echo $AWS_PROFILE   env   clear   help        (files are in the Files tab)"),
 ];
@@ -54,15 +61,22 @@ export class AwsShell {
         }
         if (!toks.length) return mk({ lines: [] }, "");
         const segs: string[][] = [[]];
-        for (const t of toks) {
+        let redirect: string | undefined;
+        for (let k = 0; k < toks.length; k++) {
+            const t = toks[k];
             if (t.op && t.text === "|") segs.push([]);
+            else if (t.op && (t.text === ">" || t.text === ">>")) redirect = toks[++k]?.text;
             else segs[segs.length - 1].push(t.text);
         }
         const [main, ...pipes] = segs;
-        // $AWS_PROFILE and friends
-        const argv = main.map((w) => w.replace(/\$\{?(\w+)\}?/g, (_, k: string) => this.a.env[k] ?? ""));
+        // $AWS_PROFILE and friends (unknown variables, like $Latest in 'Version=$Latest', are left alone)
+        const argv = main.map((w) => w.replace(/\$\{?(\w+)\}?/g, (m, k: string) => this.a.env[k] ?? m));
         let res = this.run(argv, raw);
         if (pipes.length && res.ok) res = { ...res, lines: applyPipes(res.lines, pipes) };
+        if (redirect && res.ok) {
+            this.a.writeFile(redirect.replace(/^~\//, "").replace(/^\.\//, ""), res.lines.filter((l) => l.kind === "out").map((l) => l.text).join("\n") + "\n");
+            res = { ...res, lines: [], extra: { ...res.extra, savedTo: redirect } };
+        }
         this.a.tick();
         return res;
     }
@@ -116,6 +130,46 @@ export class AwsShell {
                 return mk({ lines: [out("captain"), info("(that's your laptop user. Your AWS identity: aws sts get-caller-identity)")] });
             case "help":
                 return mk({ lines: HELP });
+            case "curl": {
+                const url = rest.find((x) => !x.startsWith("-"));
+                if (!url) return mk({ ok: false, lines: [err("curl: try 'curl --help' for more information")] });
+                const r = curlUrl(a, url);
+                return mk({ ok: r.ok, lines: r.lines.map((l) => (r.ok || r.status ? out(l) : err(l))), extra: { http: { status: r.status ?? 0, served: r.served, host: r.host } } });
+            }
+            case "hey": {
+                // hey -z 3m -c 50 http://… : a load generator. Here it runs in the background.
+                const url = rest.find((x) => /^https?:\/\//.test(x));
+                const z = rest[rest.indexOf("-z") + 1] ?? "2m";
+                const secs = /^(\d+)m$/.test(z) ? Number(z.slice(0, -1)) * 60 : /^(\d+)s?$/.test(z) ? Number(z.replace("s", "")) : 120;
+                if (!url) return mk({ ok: false, lines: [err("Usage: hey [options...] <url>"), info("e.g. hey -z 3m -c 50 http://my-alb-123.ap-northeast-1.elb.amazonaws.com/")] });
+                a.net.load = { rps: 800, until: a.now + secs, url };
+                return mk({ lines: [info(`Sending about 800 requests/second to ${url} for ${z} (in a real terminal hey blocks and prints a summary at the end; here it runs in the background).`)], extra: { load: { url, secs } } });
+            }
+            case "zip": {
+                const [zipName, ...inputs] = rest.filter((x) => !x.startsWith("-"));
+                if (!zipName || !inputs.length) return mk({ ok: false, lines: [err("zip error: Nothing to do! (try: zip function.zip app.py)")] });
+                const files: Record<string, string> = {};
+                for (const f of inputs) {
+                    const p = f.replace(/^\.\//, "");
+                    if (a.files[p] === undefined) return mk({ ok: false, lines: [err(`\tzip warning: name not matched: ${f}`), err("zip error: Nothing to do!")] });
+                    files[p.split("/").pop()!] = a.files[p];
+                }
+                a.writeFile(zipName.replace(/^\.\//, ""), "PK-SIM:" + JSON.stringify(files));
+                return mk({ lines: inputs.map((f) => out(`  adding: ${f} (deflated 38%)`)) });
+            }
+            case "base64": {
+                const f = rest.find((x) => !x.startsWith("-"));
+                const text = f ? a.files[f.replace(/^\.\//, "")] : undefined;
+                if (text === undefined) return mk({ ok: false, lines: [err(`base64: ${f ?? ""}: No such file or directory`)] });
+                const enc = typeof btoa === "function" ? btoa(unescape(encodeURIComponent(text))) : Buffer.from(text).toString("base64");
+                return mk({ lines: [out(enc)] });
+            }
+            case "sleep": {
+                // Let time pass (each tick is 2 seconds)
+                const n = Math.min(300, Number(rest[0] ?? 1) || 1);
+                for (let k = 0; k < Math.floor(n / 2); k++) a.tick();
+                return mk({ lines: [] });
+            }
             case "terraform":
                 return mk({ ok: false, lines: [err("zsh: command not found: terraform"), info("Terraform comes in Terraform Captain, after this game 😉")] });
             default:
