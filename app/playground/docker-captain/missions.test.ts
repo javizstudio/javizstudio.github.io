@@ -4,6 +4,12 @@ import { missions } from "./missions";
 import { solveMission } from "./game";
 
 let failed = 0;
+const ids = missions.map((m) => m.id);
+const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
+if (dupes.length) {
+    failed++;
+    console.log(`✗ duplicate mission ids: ${dupes.join(", ")}`);
+}
 for (const seed of [1, 2, 3]) {
     const shell = new DockerShell(new DockerHost({ seed }));
     let ok = true;

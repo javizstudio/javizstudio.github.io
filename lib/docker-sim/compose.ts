@@ -28,6 +28,8 @@ type Service = {
     restart: Container["restart"];
     replicas: number;
     memoryMi?: number;
+    /** Secrets mounted at /run/secrets/<name> */
+    secrets: string[];
     user?: string;
     workdir?: string;
     raw: any;
@@ -59,7 +61,9 @@ const healthTest = (t: unknown): string | undefined => {
     return undefined;
 };
 
-function loadProject(h: DockerHost, file?: string): { services: Service[]; volumes: string[]; error?: string; file: string } {
+type Project = { services: Service[]; volumes: string[]; secrets?: Record<string, string>; error?: string; file: string };
+
+function loadProject(h: DockerHost, file?: string): Project {
     const name = file ?? ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].find((f) => h.files[f] !== undefined) ?? "compose.yaml";
     const text = h.files[name.replace(/^\.\//, "")];
     if (text === undefined) return { services: [], volumes: [], file: name, error: "no configuration file provided: not found" };
@@ -91,13 +95,21 @@ function loadProject(h: DockerHost, file?: string): { services: Service[]; volum
             restart: (def.restart ?? "no") as Container["restart"],
             replicas: Number(def.deploy?.replicas ?? 1),
             memoryMi: memMi(def.mem_limit ?? def.deploy?.resources?.limits?.memory),
+            secrets: (def.secrets ?? []).map((x: any) => String(typeof x === "object" ? x.source : x)),
             user: def.user,
             workdir: def.working_dir,
             raw: def,
         });
     }
     for (const s of services) for (const d of s.dependsOn) if (!services.some((x) => x.name === d.name)) return { services: [], volumes: [], file: name, error: `service "${s.name}" depends on undefined service "${d.name}": invalid compose project` };
-    return { services, volumes: Object.keys(doc.volumes ?? {}), file: name };
+    // Top-level secrets: name → file on the laptop
+    const secrets: Record<string, string> = {};
+    for (const [k, v] of Object.entries<any>(doc.secrets ?? {})) {
+        if (!v?.file) return { services: [], volumes: [], file: name, error: `secret "${k}" must declare either \`file\` or \`environment\`: invalid compose project` };
+        secrets[k] = String(v.file).replace(/^\.\//, "");
+    }
+    for (const s of services) for (const x of s.secrets) if (!secrets[x]) return { services: [], volumes: [], file: name, error: `service "${s.name}" refers to undefined secret ${x}: invalid compose project` };
+    return { services, volumes: Object.keys(doc.volumes ?? {}), secrets, file: name };
 }
 
 const projectContainers = (h: DockerHost) => h.containers.filter((c) => c.labels["com.docker.compose.project"] === PROJECT);
@@ -122,7 +134,7 @@ function ordered(services: Service[]): Service[] {
     return done;
 }
 
-function makeContainer(h: DockerHost, s: Service, index: number, imageId: string, imageRef: string, project: { volumes: string[] }): Container | string {
+function makeContainer(h: DockerHost, s: Service, index: number, imageId: string, imageRef: string, project: Project): Container | string {
     const img = h.images.find((i) => i.id === imageId)!;
     const mounts: Mount[] = [];
     for (const v of s.volumes) {
@@ -137,6 +149,12 @@ function makeContainer(h: DockerHost, s: Service, index: number, imageId: string
             if (!project.volumes.includes(src)) return `service "${s.name}" refers to undefined volume ${src}: invalid compose project`;
             mounts.push({ type: "volume", source: `${PROJECT}_${src}`, target, readOnly: mode === "ro" });
         }
+    }
+    // Secrets are files, mounted read-only: they don't show up in docker inspect like environment variables do
+    for (const x of s.secrets) {
+        const src = project.secrets![x];
+        if (h.files[src] === undefined) return `secret ${x}: file /Users/captain/project/${src} not found`;
+        mounts.push({ type: "bind", source: src, target: `/run/secrets/${x}`, readOnly: true });
     }
     const env = [...s.environment];
     for (const f of s.envFile) {

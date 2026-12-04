@@ -81,6 +81,8 @@ export type BuildOptions = {
     platform?: string;
     /** Show the platform in each step, like a multi-platform build does */
     showPlatform?: boolean;
+    /** --secret id=…: only RUN --mount=type=secret steps can read them, and they never reach a layer */
+    secrets?: Record<string, string>;
 };
 
 export function build(h: DockerHost, opts: BuildOptions): BuildResult {
@@ -162,7 +164,7 @@ export function build(h: DockerHost, opts: BuildOptions): BuildResult {
     });
 
     /** Add a layer (or reuse it from the cache) */
-    const layer = (instr: Instr, label: string, extraKey: string, make: () => { size: number; files?: Record<string, string>; secs: number } | { error: string[]; msg: string }): BuildResult | null => {
+    const layer = (instr: Instr, label: string, extraKey: string, make: () => { size: number; files?: Record<string, string>; secs: number } | { error: string[]; msg: string }, createdBy?: string): BuildResult | null => {
         const key = hashText(`${stage!.key}|${instr.op} ${instr.args}|${extraKey}`);
         const hit = !opts.noCache ? h.buildCache[key] : undefined;
         if (hit) {
@@ -175,7 +177,7 @@ export function build(h: DockerHost, opts: BuildOptions): BuildResult {
         }
         const r = make();
         if ("error" in r) return err(label, r.error, r.msg);
-        const l: Layer = { id: h.hex(12), size: r.size, createdBy: `${instr.op} ${instr.args} # buildkit`, files: r.files };
+        const l: Layer = { id: h.hex(12), size: r.size, createdBy: createdBy ?? `${instr.op} ${instr.args} # buildkit`, files: r.files };
         h.buildCache[key] = l;
         stage!.layers.push(l);
         Object.assign(stage!.fs, r.files ?? {});
@@ -319,19 +321,31 @@ export function build(h: DockerHost, opts: BuildOptions): BuildResult {
                 // RUN --mount=type=cache,target=/root/.npm npm install
                 let script = instr.args;
                 const caches: string[] = [];
+                // What the step's processes see: ARG values, ENV, and secrets lent by --mount=type=secret
+                const env: Record<string, string> = Object.fromEntries(st.config.Env.map((e) => [e.split("=")[0], e.slice(e.indexOf("=") + 1)]));
+                Object.assign(env, args);
+                const files: Record<string, string> = {};
                 for (let m = /^--(mount|network)=(\S+)\s+/.exec(script); m; m = /^--(mount|network)=(\S+)\s+/.exec(script)) {
-                    const o = Object.fromEntries(m[2].split(",").map((kv) => kv.split("=") as [string, string]));
+                    const o = Object.fromEntries(m[2].split(",").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
                     if (m[1] === "mount" && o.type === "cache" && o.target) caches.push(o.target);
+                    if (m[1] === "mount" && o.type === "secret" && o.id && opts.secrets?.[o.id] !== undefined) {
+                        if (o.env) env[o.env] = opts.secrets[o.id];
+                        files[o.target ?? `/run/secrets/${o.id}`] = opts.secrets[o.id];
+                    }
+                    if (m[1] === "mount" && o.type === "secret" && o.required === "true" && opts.secrets?.[o.id] === undefined) return err(`RUN ${instr.args}`, [], `secret ${o.id}: not found`);
                     script = script.slice(m[0].length);
                 }
                 const cache = caches.length ? (h.cacheMounts[caches[0]] ??= []) : undefined;
                 const run = () => {
-                    const r = runStep(st, script, cache);
+                    const r = runStep(st, script, cache, env, files);
                     if ("fromCache" in r) npmFromCache += r.fromCache ?? 0;
                     return r;
                 };
                 // ARG values are environment variables for RUN: a new value means a new cache key from here on
-                const e = layer(instr, `RUN ${instr.args}`, Object.keys(args).length ? JSON.stringify(args) : "", run);
+                // BuildKit records the ARG values a RUN step saw in the image history: "RUN |1 NPM_TOKEN=… /bin/sh -c npm install"
+                const argList = Object.entries(args).map(([k, v]) => `${k}=${v}`);
+                const createdBy = argList.length ? `RUN |${argList.length} ${argList.join(" ")} /bin/sh -c ${instr.args} # buildkit` : undefined;
+                const e = layer(instr, `RUN ${instr.args}`, Object.keys(args).length ? JSON.stringify(args) : "", run, createdBy);
                 if (e) return e;
                 break;
             }
@@ -381,7 +395,7 @@ export function build(h: DockerHost, opts: BuildOptions): BuildResult {
 const bulkHits = (srcs: string[], bulk: Record<string, number>) => srcs.some((s) => s === "." || Object.keys(bulk).some((k) => k.startsWith(s.replace(/^\.\//, "").replace(/\/$/, ""))));
 
 /** What a RUN step does to the image. */
-function runStep(st: Stage, script: string, cache?: string[]): { size: number; files?: Record<string, string>; secs: number; fromCache?: number } | { error: string[]; msg: string } {
+function runStep(st: Stage, script: string, cache?: string[], env: Record<string, string> = {}, secretFiles: Record<string, string> = {}): { size: number; files?: Record<string, string>; secs: number; fromCache?: number } | { error: string[]; msg: string } {
     let fromCache = 0;
     const files: Record<string, string> = {};
     let size = 0;
@@ -403,6 +417,11 @@ function runStep(st: Stage, script: string, cache?: string[]): { size: number; f
                 return failed(["npm error code EJSONPARSE", `npm error JSON.parse Invalid package.json: ${wd}/package.json`], 1);
             }
             const deps = Object.keys({ ...(pkg.dependencies ?? {}), ...(args[0] === "ci" || args.includes("--omit=dev") ? {} : pkg.devDependencies ?? {}) });
+            // Private @captain/* packages come from GitHub Packages and need a token (.npmrc reads ${NPM_TOKEN})
+            const priv = deps.find((d) => d.startsWith("@captain/"));
+            const npmrc = st.fs[`${wd}/.npmrc`] ?? st.fs["/root/.npmrc"] ?? secretFiles["/root/.npmrc"] ?? "";
+            const token = /_authToken=\$\{NPM_TOKEN\}/.test(npmrc) ? env.NPM_TOKEN : /_authToken=(\S+)/.exec(npmrc)?.[1];
+            if (priv && !token) return failed(["npm error code E401", `npm error 401 Unauthorized - GET https://npm.pkg.github.com/${priv.replace("/", "%2f")} - authentication token not provided`, "npm error A complete log of this run can be found in: /root/.npm/_logs/2025-01-08T09_00_00_000Z-debug-0.log"], 1);
             for (const d of deps) files[`${wd}/node_modules/${d}/package.json`] = JSON.stringify({ name: d });
             size += 1.5 * MB + deps.length * 2.4 * MB;
             // Each package is downloaded, unless a cache mount already has it from an earlier build

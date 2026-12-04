@@ -1,6 +1,6 @@
 // Missions for Docker Captain. They run on the offline engine in lib/docker-sim.
 
-import { platformsOf, type DockerHost, type ExecResult } from "@/lib/docker-sim";
+import { DockerShell, platformsOf, type DockerHost, type ExecResult, type Image } from "@/lib/docker-sim";
 import type { SimMission, SimWorld } from "../components/sim";
 
 export const WORLDS: readonly SimWorld[] = [
@@ -13,6 +13,7 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🩺", title: "Debug & ops", summary: "Exit codes, restart policies and crash loops, OOMKilled and memory limits, health checks, finding a memory leak with docker stats." },
     { icon: "🚢", title: "Ship it", summary: "Tagging for Amazon ECR, logging in, pushing layers, scanning for vulnerabilities, and running the image from the registry." },
     { icon: "🧱", title: "Better builds", summary: "Build arguments vs environment variables, cache mounts, CPU architectures (arm64 vs amd64), multi-platform images with buildx, distroless images." },
+    { icon: "🔐", title: "Security", summary: "Secrets that leak into image history, build secrets, read-only containers with dropped capabilities, the Docker socket, secrets as files instead of environment variables." },
 ];
 
 export const RANKS = [
@@ -24,6 +25,7 @@ export const RANKS = [
     { from: 30, icon: "🎼", title: "Conductor" },
     { from: 38, icon: "🚢", title: "Harbor Master" },
     { from: 45, icon: "🧱", title: "Build Engineer" },
+    { from: 50, icon: "🔐", title: "Security Officer" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -234,6 +236,50 @@ EXPOSE 3000
 CMD ["server.js"]
 `;
 
+const NPM_TOKEN = "ghp_c4pt41n5ecr3tT0k3n";
+const ADMIN_PACKAGE = `{
+  "name": "captain-admin",
+  "version": "1.0.0",
+  "dependencies": {
+    "express": "^4.21.0",
+    "@captain/ui": "^2.0.0"
+  }
+}
+`;
+const ADMIN_NPMRC = `# @captain/* packages come from GitHub Packages. npm reads the token from $NPM_TOKEN.
+@captain:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=\${NPM_TOKEN}
+`;
+const ADMIN_SERVER = `const express = require("express");
+const app = express();
+app.get("/", (req, res) => res.send("Captain admin panel"));
+app.listen(3000);
+`;
+const ADMIN_DOCKERFILE = `FROM node:20-alpine
+WORKDIR /app
+COPY package.json .npmrc ./
+# The private package @captain/ui needs a token to download
+ARG NPM_TOKEN
+RUN npm install
+COPY server.js .
+USER node
+CMD ["node", "server.js"]
+`;
+const ADMIN_DOCKERFILE_SECRET = `FROM node:20-alpine
+WORKDIR /app
+COPY package.json .npmrc ./
+# The token is lent to this one step as $NPM_TOKEN. It's never written to a layer or the history.
+RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN npm install
+COPY server.js .
+USER node
+CMD ["node", "server.js"]
+`;
+const BUILD_LEAKY = `docker build --build-arg NPM_TOKEN=${NPM_TOKEN} -t admin:leaky admin`;
+const BUILD_SECRET = "docker build --secret id=npm_token,src=npm_token.txt -t admin:1.0 admin";
+const RUN_LOCKED = "docker run -d --name locked --read-only --cap-drop ALL --security-opt no-new-privileges -p 3013:3000 myapp:2.1";
+/** Does the token appear anywhere in the image: history, config or files? */
+const tokenIn = (h: DockerHost, img?: Image) => !!img && (img.layers.some((l) => l.createdBy.includes(NPM_TOKEN)) || img.config.Env.some((e) => e.includes(NPM_TOKEN)) || Object.values(h.imageFiles(img)).some((v) => v.includes(NPM_TOKEN)));
+
 const CACHE_RUN = "RUN --mount=type=cache,target=/root/.npm npm install";
 const ECR_MULTI = `${ECR}/myapp:2.3`;
 
@@ -293,6 +339,17 @@ const COMPOSE_HEALTHY = `services:
 volumes:
   pgdata:
 `;
+
+/** The compose stack with the database password as a secret file instead of environment variables */
+const COMPOSE_SECRETS = () =>
+    COMPOSE_BUILD(COMPOSE_HEALTHY)
+        .replace("      DB_PASSWORD: secret\n", "      DB_PASSWORD_FILE: /run/secrets/db_password\n    secrets:\n      - db_password\n")
+        .replace("      POSTGRES_PASSWORD: secret\n", "      POSTGRES_PASSWORD_FILE: /run/secrets/db_password\n    secrets:\n      - db_password\n")
+        .concat("\n# Files mounted read-only at /run/secrets/<name> in the services that list them\nsecrets:\n  db_password:\n    file: ./db_password.txt\n");
+const envOfName = (h: DockerHost, name: string) => {
+    const c = h.containers.find((x) => x.name === name);
+    return c ? Object.entries(h.envOf(c)).map(([k, v]) => `${k}=${v}`) : [];
+};
 
 const COMPOSE_BUILD = (stack: string) =>
     stack.replace(
@@ -1199,6 +1256,109 @@ export const missions: Mission[] = [
             "No shell to exec into, and none for an attacker either. Scout finds almost nothing to patch. The size is close to alpine's: the win is fewer packages, not fewer megabytes. To debug, use the :debug tag (it has busybox) or docker debug.",
         quiz: { question: "Main reason to ship on a distroless base?", options: ["Fewer packages to patch and to attack", "Faster builds", "It includes debugging tools"], answer: 0 },
         solve: ["docker build -f Dockerfile.slim -t myapp:slim .", "docker run -d --name slim -p 3012:3000 myapp:slim", "docker exec slim sh", "docker scout quickview myapp:slim"],
+    },
+
+    // ================= World 10: Security =================
+    {
+        id: "historyleak",
+        world: 9,
+        icon: "🕵",
+        title: "Secrets in the history",
+        story:
+            "The admin/ app (in Files) uses @captain/ui, a private npm package. npm needs a token to download it, and the Dockerfile takes it as a build arg. The token is in npm_token.txt. Build without it first if you like (npm says 401), then with it, and look at the image's history.",
+        goal: "Build admin:leaky with --build-arg NPM_TOKEN=…, then find the token with docker history --no-trunc admin:leaky.",
+        files: { "admin/package.json": ADMIN_PACKAGE, "admin/.npmrc": ADMIN_NPMRC, "admin/server.js": ADMIN_SERVER, "admin/Dockerfile": ADMIN_DOCKERFILE, "npm_token.txt": `${NPM_TOKEN}\n` },
+        hint: (h) => (h.imageByRef("admin:leaky") ? "docker history --no-trunc admin:leaky" : BUILD_LEAKY),
+        check: (h, r) => r?.verb === "history" && /admin:leaky/.test(r.raw) && tokenIn(h, h.imageByRef("admin:leaky")) && r.lines.some((l) => l.text.includes(NPM_TOKEN)),
+        learned:
+            "BuildKit records the build args each RUN step saw: RUN |1 NPM_TOKEN=ghp_… is part of the image. Anyone who can pull it can read the token. Deleting the token in a later step doesn't help either: older layers keep everything.",
+        quiz: { question: "You pass a password with --build-arg. Who can read it?", options: ["Anyone who can pull the image", "Nobody, build args are hidden", "Only root on the build machine"], answer: 0 },
+        solve: [BUILD_LEAKY, "docker history --no-trunc admin:leaky"],
+    },
+    {
+        id: "buildsecret",
+        world: 9,
+        icon: "🤫",
+        title: "Build secrets",
+        story:
+            "BuildKit can lend a secret to one RUN step: RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN npm install, and docker build --secret id=npm_token,src=npm_token.txt. The step sees $NPM_TOKEN, and nothing is written to a layer.",
+        goal: "Switch admin/Dockerfile to a secret mount, build admin:1.0 with --secret, delete admin:leaky, and check docker history --no-trunc admin:1.0.",
+        fix: { label: "✏️ Use a secret mount for me", file: "admin/Dockerfile", apply: (h) => h.writeFile("admin/Dockerfile", ADMIN_DOCKERFILE_SECRET) },
+        hint: (h) => {
+            if (!/--mount=type=secret/.test(h.files["admin/Dockerfile"] ?? "")) return "Change admin/Dockerfile: remove the ARG line and use RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN npm install (or use the button below), Save.";
+            if (!h.imageByRef("admin:1.0")) return BUILD_SECRET;
+            if (h.imageByRef("admin:leaky")) return "docker rmi admin:leaky";
+            return "docker history --no-trunc admin:1.0";
+        },
+        check: (h, r) => r?.verb === "history" && /admin:1\.0/.test(r.raw) && !!h.imageByRef("admin:1.0") && !tokenIn(h, h.imageByRef("admin:1.0")) && !h.imageByRef("admin:leaky"),
+        learned:
+            "npm got its token, the image has no trace of it, and the leaky image is gone. In CI the secret usually comes from the pipeline's secret store (for example --secret id=npm_token,env=NPM_TOKEN). Also keep secret files out of the build context with .dockerignore.",
+        quiz: { question: "Where does a RUN --mount=type=secret value end up?", options: ["Nowhere: only that step sees it", "In the next layer", "In docker history"], answer: 0 },
+        solve: [(h) => void h.writeFile("admin/Dockerfile", ADMIN_DOCKERFILE_SECRET), BUILD_SECRET, "docker rmi admin:leaky", "docker history --no-trunc admin:1.0"],
+    },
+    {
+        id: "readonly",
+        world: 9,
+        icon: "🔒",
+        title: "Lock it down",
+        story:
+            "If an attacker gets into a container, they'll try to change your code or install tools. Take that away: --read-only makes the container's filesystem read-only, --cap-drop ALL removes the root powers Linux gives containers, and no-new-privileges stops programs from gaining more.",
+        goal: "Run myapp:2.1 as locked with --read-only --cap-drop ALL --security-opt no-new-privileges on port 3013, then try to overwrite /app/server.js with docker exec.",
+        hint: (h) => (ct(h, "locked") ? 'docker exec locked sh -c "echo hacked > /app/server.js"' : RUN_LOCKED),
+        check: (h, r) => {
+            if (r?.verb === "exec" && /\blocked\b/.test(r.raw) && r.lines.some((l) => /Read-only file system/.test(l.text))) h.memo.roBlocked = true;
+            const c = ct(h, "locked");
+            return !!h.memo.roBlocked && isRunning(h, "locked") && !!c?.readOnlyRoot && !!c.capDrop?.includes("ALL");
+        },
+        learned:
+            '"Read-only file system": the app still runs and serves, but nothing in it can be changed. Apps that need to write somewhere get a volume or --tmpfs /tmp. In compose: read_only: true and cap_drop: [ALL]. Kubernetes has the same settings in securityContext.',
+        quiz: { question: "With --read-only, where can the app still write?", options: ["Only in volumes and tmpfs mounts", "Anywhere under /app", "Nowhere, so it can't start"], answer: 0 },
+        solve: [RUN_LOCKED, 'docker exec locked sh -c "echo hacked > /app/server.js"'],
+    },
+    {
+        id: "socket",
+        world: 9,
+        icon: "🧨",
+        title: "The Docker socket",
+        story:
+            "A teammate started a dashboard, dash, from an image they found online, with -v /var/run/docker.sock:/var/run/docker.sock so it can show your containers. That socket is the Docker daemon's API. See what dash can do with it.",
+        goal: "Run docker ps inside dash with docker exec, then remove dash.",
+        setup: (h) => {
+            if (!ct(h, "dash")) new DockerShell(h).exec("docker run -d --name dash -v /var/run/docker.sock:/var/run/docker.sock docker:cli sleep infinity");
+        },
+        hint: (h) => (h.memo.socketExec?.container === "dash" ? "docker rm -f dash" : "docker exec dash docker ps"),
+        check: (h) => h.memo.socketExec?.container === "dash" && !ct(h, "dash"),
+        learned:
+            "From inside dash you saw every container on the laptop, and you could have stopped them or started new ones. It could even run docker run -v /:/host alpine and read the whole disk: the socket is root on the host. Only give it to tools you fully trust.",
+        quiz: { question: "A container has /var/run/docker.sock mounted. It can…", options: ["Control Docker, and so the whole host", "Only read its own logs", "Nothing, sockets are read-only"], answer: 0 },
+        solve: ["docker exec dash docker ps", "docker rm -f dash"],
+    },
+    {
+        id: "runsecret",
+        world: 9,
+        icon: "📄",
+        title: "Secrets as files",
+        story:
+            "Environment variables are easy to leak: docker inspect shows them, and so do crash reports and debug pages. Look at the database's environment. Then use compose secrets: the password goes in db_password.txt and is mounted at /run/secrets/db_password. Postgres reads POSTGRES_PASSWORD_FILE, the API reads DB_PASSWORD_FILE.",
+        goal: "See the password with docker inspect, move it to a compose secret, bring the stack up again, and curl localhost:3005.",
+        files: { "db_password.txt": "secret\n" },
+        fix: { label: "✏️ Use a secret in compose.yaml for me", file: "compose.yaml", apply: (h) => h.writeFile("compose.yaml", COMPOSE_SECRETS()) },
+        hint: (h) => {
+            if (!h.memo.sawEnvSecret) return "docker inspect -f '{{json .Config.Env}}' project-db-1";
+            if (!/POSTGRES_PASSWORD_FILE/.test(h.files["compose.yaml"] ?? "")) return "Replace the passwords in compose.yaml with *_FILE variables and a secrets: section (or use the button below), Save. Then: docker compose up -d";
+            if (envOfName(h, "project-db-1").some((e) => e.startsWith("POSTGRES_PASSWORD="))) return "docker compose up -d";
+            return "curl localhost:3005";
+        },
+        check: (h, r) => {
+            if (/POSTGRES_PASSWORD=secret/.test(inspectOut(r) ?? "")) h.memo.sawEnvSecret = true;
+            const db = envOfName(h, "project-db-1");
+            const api = envOfName(h, "project-api-1");
+            return !!h.memo.sawEnvSecret && curlOk(r, "project-api-1") && db.includes("POSTGRES_PASSWORD_FILE=/run/secrets/db_password") && !db.some((e) => e.startsWith("POSTGRES_PASSWORD=")) && !api.some((e) => e.startsWith("DB_PASSWORD="));
+        },
+        learned:
+            "docker inspect now only shows a file path. The password lives in a read-only file inside the containers that need it. Kubernetes Secrets mounted as volumes work the same way, and on AWS the value usually comes from Secrets Manager.",
+        quiz: { question: "Why mount secrets as files instead of environment variables?", options: ["Env vars show up in inspect, logs and crash reports", "Files are encrypted by Docker", "Env vars can't hold passwords"], answer: 0 },
+        solve: ["docker inspect -f '{{json .Config.Env}}' project-db-1", (h) => void h.writeFile("compose.yaml", COMPOSE_SECRETS()), "docker compose up -d", "curl localhost:3005"],
     },
 ];
 

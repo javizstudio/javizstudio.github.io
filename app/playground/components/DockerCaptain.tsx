@@ -517,11 +517,16 @@ function LaptopView({ host: h, title, onContainerClick }: { host: DockerHost; ti
                                     ))}
                                     {c.mounts.map((m) => (
                                         <span key={m.target} className="rounded bg-[#fde68a] px-1.5" title={m.target}>
-                                            {m.type === "volume" ? "💾" : "📁"} {m.type === "volume" ? (m.source.length > 16 ? m.source.slice(0, 8) + "…" : m.source) : `./${m.source}`}
+                                            {m.type === "volume" ? "💾" : "📁"} {m.type === "volume" ? (m.source.length > 16 ? m.source.slice(0, 8) + "…" : m.source) : m.source.startsWith("/") ? m.source : `./${m.source}`}
                                             {m.readOnly ? " (ro)" : ""}
                                         </span>
                                     ))}
                                     {c.user !== "root" && <span className="rounded bg-[#bbf7d0] px-1.5">👤 {c.user}</span>}
+                                    {(c.readOnlyRoot || c.capDrop?.includes("ALL")) && (
+                                        <span className="rounded bg-[#bbf7d0] px-1.5" title={`${c.readOnlyRoot ? "read-only filesystem" : ""}${c.readOnlyRoot && c.capDrop?.length ? ", " : ""}${c.capDrop?.length ? `cap-drop ${c.capDrop.join(",")}` : ""}`}>
+                                            🔒 locked down
+                                        </span>
+                                    )}
                                     {c.restart !== "no" && <span className="rounded bg-[#e9d5ff] px-1.5">🔁 {c.restart}</span>}
                                     {c.oomKilled && <span className="rounded bg-[#fecaca] px-1.5">💥 OOMKilled</span>}
                                     {c.health && c.state === "running" && (

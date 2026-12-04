@@ -167,6 +167,16 @@ const demo = (repo: string, cmd: string, id: string, ports: number[] = [3000], h
     bins: [...ALPINE_BINS, "node", "npm", cmd],
     ageDays: 7,
 });
+// The Docker CLI in a container (CI jobs use it to talk to the host's Docker through the socket)
+CATALOG.push({
+    repo: "docker",
+    tags: ["cli", "27-cli", "latest"],
+    layers: [alpineBase, { id: "e8a2b3c4d5f6", size: 38.6 * MB, createdBy: "COPY /usr/local/bin/docker /usr/local/bin/ # buildkit" }],
+    config: { Cmd: ["sh"], Entrypoint: ["docker-entrypoint.sh"], Env: ["DOCKER_VERSION=27.3.1"], ExposedPorts: [], WorkingDir: "/" },
+    bins: [...ALPINE_BINS, "docker"],
+    ageDays: 9,
+});
+
 // Google's distroless Node.js image: Node and its libraries, no shell, no package manager
 CATALOG.push({
     repo: "gcr.io/distroless/nodejs20-debian12",

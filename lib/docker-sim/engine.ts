@@ -65,6 +65,13 @@ export type Container = {
     restartAt?: number;
     /** Explicitly stopped (restart policies don't bring it back) */
     stoppedByUser?: boolean;
+    /** --read-only: the container's own filesystem can't be changed (volumes, binds and --tmpfs still can) */
+    readOnlyRoot?: boolean;
+    /** --tmpfs /tmp: in-memory folders that stay writable */
+    tmpfs?: string[];
+    capDrop?: string[];
+    capAdd?: string[];
+    securityOpt?: string[];
     /** Health check, from the image (HEALTHCHECK), docker run --health-cmd or compose */
     healthcheck?: { test: string; interval: number; retries: number; startPeriod?: number };
     health?: { status: "starting" | "healthy" | "unhealthy"; failingStreak: number; lastCheck?: number; log: string[] };
@@ -216,9 +223,12 @@ export class DockerHost {
         }
         if (hit?.m.type === "bind") {
             const prefix = hit.m.source.replace(/^\.\//, "").replace(/\/$/, "");
-            return { files: this.files, key: prefix && prefix !== "." ? `${prefix}/${hit.rel}` : hit.rel, kind: "bind", readOnly: hit.m.readOnly, label: `./${prefix} on your laptop` };
+            // A single file mounted (e.g. a compose secret) has no rest of the path
+            const key = prefix && prefix !== "." ? (hit.rel ? `${prefix}/${hit.rel}` : prefix) : hit.rel;
+            return { files: this.files, key, kind: "bind", readOnly: hit.m.readOnly, label: `./${prefix} on your laptop` };
         }
-        return { files: c.fs, key: path, kind: "container", readOnly: false, label: "the container's writable layer" };
+        const tmp = c.tmpfs?.some((t) => path === t || path.startsWith(t.replace(/\/$/, "") + "/"));
+        return { files: c.fs, key: path, kind: "container", readOnly: !!c.readOnlyRoot && !tmp, label: "the container's writable layer" };
     }
     readFile(c: Container, path: string): string | undefined {
         const s = this.storeFor(c, path);
@@ -439,7 +449,7 @@ export class DockerHost {
         const again = this.resolve(c, p.message ?? "db");
         const ap = again?.program;
         if (!again || ap?.kind !== "server" || ap.app !== "postgres" || this.now - (again.startedAt ?? 0) < ap.readyAfter) return undefined;
-        if ((this.envOf(c).DB_PASSWORD ?? "") !== (this.envOf(again).POSTGRES_PASSWORD ?? "")) return undefined;
+        if ((secretOf(this, c, "DB_PASSWORD") ?? "") !== (secretOf(this, again, "POSTGRES_PASSWORD") ?? "")) return undefined;
         p.db = again.id;
         return again;
     }
@@ -513,7 +523,7 @@ export function runProgram(h: DockerHost, c: Container): Program {
             h.log(c, "1:M 06 Jan 2025 09:00:00.000 * Ready to accept connections tcp");
             return { kind: "server", app: "redis", port: 6379, memMi: 12, readyAfter: 0 };
         case "postgres": {
-            if (!env.POSTGRES_PASSWORD && env.POSTGRES_HOST_AUTH_METHOD !== "trust") {
+            if (!secretOf(h, c, "POSTGRES_PASSWORD") && env.POSTGRES_HOST_AUTH_METHOD !== "trust") {
                 return {
                     kind: "exit",
                     code: 1,
@@ -577,7 +587,7 @@ export function runProgram(h: DockerHost, c: Container): Program {
             if (!db) return fail(`Error: getaddrinfo ENOTFOUND ${host}`);
             const dbProg = db.program;
             if (dbProg?.kind !== "server" || dbProg.app !== "postgres" || h.now - (db.startedAt ?? 0) < dbProg.readyAfter) return fail(`Error: connect ECONNREFUSED ${db.ips[db.networks.find((n) => c.networks.includes(n)) ?? "bridge"] ?? host}:5432`);
-            if ((env.DB_PASSWORD ?? "") !== (h.envOf(db).POSTGRES_PASSWORD ?? "")) return fail(`error: password authentication failed for user "postgres"`);
+            if ((secretOf(h, c, "DB_PASSWORD") ?? "") !== (secretOf(h, db, "POSTGRES_PASSWORD") ?? "")) return fail(`error: password authentication failed for user "postgres"`);
             const store = h.storeFor(db, `${h.envOf(db).PGDATA ?? "/var/lib/postgresql/data"}/base/tables.json`);
             const tables = JSON.parse(store.files[store.key] ?? "{}");
             if (!tables.notes) {
@@ -679,6 +689,14 @@ function nodeApp(h: DockerHost, c: Container, fileArg: string): Program {
 }
 
 export const MiB = SIZES.MB;
+
+/** NAME from the environment, or the contents of the file NAME_FILE points to (how /run/secrets is used) */
+export function secretOf(h: DockerHost, c: Container, name: string): string | undefined {
+    const env = h.envOf(c);
+    if (env[name]) return env[name];
+    const file = env[`${name}_FILE`];
+    return file ? h.readFile(c, file)?.trim() : undefined;
+}
 
 /** How many rows the notes table holds in a Postgres container */
 export function notesIn(h: DockerHost, db: Container): number {

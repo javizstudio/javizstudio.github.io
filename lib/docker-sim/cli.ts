@@ -3,7 +3,7 @@
 
 import { build } from "./build";
 import { DockerHost, TICK_SECONDS, type Container, type Image, type Mount } from "./engine";
-import { containerExec, hasShell } from "./inside";
+import { DOCKER_SOCKET, containerExec, hasShell, setDockerCli } from "./inside";
 import { fmtSize, splitRef as splitRefPublic } from "./images";
 import { compose } from "./compose";
 import { ECR_HOST, HOST_PLATFORM, PUBLIC_REGISTRIES, archOf, platformsOf, registryHost } from "./engine";
@@ -87,7 +87,7 @@ function parse(tokens: string[], valueFlags: string[], stopAtPositional = false,
 const last = (a: Args, k: string) => a.flags[k]?.[a.flags[k].length - 1];
 const has = (a: Args, k: string) => k in a.flags;
 
-const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform"];
+const RUN_VALUES = ["publish", "env", "env-file", "volume", "name", "restart", "memory", "user", "workdir", "network", "entrypoint", "label", "hostname", "cpus", "health-cmd", "health-interval", "health-retries", "health-start-period", "platform", "cap-drop", "cap-add", "security-opt", "tmpfs"];
 const RUN_ALIASES: Record<string, string> = { p: "publish", e: "env", v: "volume", m: "memory", u: "user", w: "workdir", d: "detach", i: "interactive", t: "tty", l: "label", net: "network", h: "hostname" };
 
 function parseMemory(v: string): number | undefined {
@@ -99,6 +99,9 @@ function parseMemory(v: string): number | undefined {
 }
 
 // ---------- the docker command ----------
+// (registered so a container with the Docker socket can run docker commands against this same host)
+setDockerCli((h, tokens) => docker(h, tokens));
+
 export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
     let [sub = "", ...rest] = tokens;
     // "docker container ls", "docker image rm" … map to the classic short forms
@@ -158,7 +161,8 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
             const ref = rest.find((x) => !x.startsWith("-"));
             const img = ref ? h.imageByRef(ref) : undefined;
             if (!img) return fail(`Error response from daemon: No such image: ${ref ?? ""}`);
-            const rows = [...img.layers].reverse().map((l, i) => [i === 0 ? short(img.id) : "<missing>", `${ago(h.now - img.created + i)} ago`, l.createdBy.length > 60 ? l.createdBy.slice(0, 57) + "…" : l.createdBy, fmtSize(l.size).replace("0B", "0B")]);
+            const full = rest.includes("--no-trunc");
+            const rows = [...img.layers].reverse().map((l, i) => [i === 0 ? short(img.id) : "<missing>", `${ago(h.now - img.created + i)} ago`, !full && l.createdBy.length > 45 ? l.createdBy.slice(0, 44) + "…" : l.createdBy, fmtSize(l.size).replace("0B", "0B")]);
             return { ...res, lines: table([["IMAGE", "CREATED", "CREATED BY", "SIZE"], ...rows]), extra: { image: ref } };
         }
 
@@ -248,7 +252,7 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
         }
 
         case "build": {
-            const a = parse(rest, ["tag", "file", "build-arg", "target", "platform", "progress"], false, { t: "tag", f: "file" });
+            const a = parse(rest, ["tag", "file", "build-arg", "target", "platform", "progress", "secret"], false, { t: "tag", f: "file" });
             const ctxDir = a.pos[0];
             if (!ctxDir) return fail('ERROR: "docker buildx build" requires exactly 1 argument.\nSee \'docker buildx build --help\'.\n\nUsage:  docker buildx build [OPTIONS] PATH | URL | -\n(use "." for the current folder)');
             const buildArgs: Record<string, string> = {};
@@ -256,12 +260,21 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 const eq = kv.indexOf("=");
                 if (eq > 0) buildArgs[kv.slice(0, eq)] = kv.slice(eq + 1);
             }
+            // --secret id=npm_token,src=npm_token.txt: a file BuildKit lends to RUN --mount=type=secret steps
+            const secrets: Record<string, string> = {};
+            for (const spec of a.flags.secret ?? []) {
+                const o = Object.fromEntries(spec.split(",").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+                if (!o.id) return fail(`ERROR: invalid secret ${spec}: id is required (--secret id=NAME,src=FILE)`);
+                const src = (o.src ?? o.source ?? o.id).replace(/^\.\//, "");
+                if (h.files[src] === undefined) return fail(`ERROR: failed to stat ${src}: stat ${src}: no such file or directory`);
+                secrets[o.id] = h.files[src].trim();
+            }
             const platforms = (last(a, "platform") ?? "").split(",").map((p) => p.trim()).filter(Boolean);
             const bad = platforms.find((p) => !["linux/amd64", "linux/arm64"].includes(p));
             if (bad) return fail(`ERROR: failed to solve: ${bad}: this practice builder supports linux/amd64 and linux/arm64`);
             const tag = last(a, "tag");
             const push = has(a, "push") || last(a, "output")?.includes("push=true");
-            const base = { tag, file: last(a, "file"), contextDir: ctxDir, noCache: has(a, "no-cache"), buildArgs };
+            const base = { tag, file: last(a, "file"), contextDir: ctxDir, noCache: has(a, "no-cache"), buildArgs, secrets };
             if (platforms.length <= 1 && !push) {
                 const r = build(h, { ...base, platform: platforms[0] });
                 return { ...res, ok: r.ok, lines: r.lines.map((l) => (l.startsWith("ERROR") ? err(l) : out(l))), extra: { build: { ok: r.ok, cached: r.cachedSteps, ran: r.ranSteps, context: r.contextBytes, tag, size: r.image ? h.imageSize(r.image) : 0, platforms: platforms.length ? platforms : [HOST_PLATFORM] } } };
@@ -376,7 +389,10 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 const [src, target, mode] = segs;
                 if (!target?.startsWith("/")) return fail(`docker: Error response from daemon: invalid volume specification: '${v}': invalid mount config for type "volume": invalid mount path: '${target ?? ""}' mount path must be absolute.`);
                 const isBind = src.startsWith(".") || src.startsWith("/") || src.startsWith("~");
-                if (isBind) {
+                if (src === DOCKER_SOCKET) {
+                    // The Docker daemon's API socket: whoever has it controls Docker on this machine
+                    mounts.push({ type: "bind", source: DOCKER_SOCKET, target, readOnly: mode === "ro" });
+                } else if (isBind) {
                     const rel = src.replace(/^\.\/?/, "").replace(/^\/Users\/captain\/project\/?/, "").replace(/\/$/, "");
                     if (src.startsWith("/") && !src.startsWith("/Users/captain/project")) return fail(`docker: Error response from daemon: invalid mount config: bind source path does not exist: ${src}\n(this practice laptop only shares the project folder: use ./something)`);
                     mounts.push({ type: "bind", source: rel || ".", target, readOnly: mode === "ro" });
@@ -430,6 +446,11 @@ export function docker(h: DockerHost, tokens: string[], stdin?: string): Out {
                 restartCount: 0,
                 autoRemove: has(a, "rm"),
                 labels: {},
+                readOnlyRoot: has(a, "read-only") && last(a, "read-only") !== "false",
+                tmpfs: (a.flags.tmpfs ?? []).map((t) => t.split(":")[0]),
+                capDrop: (a.flags["cap-drop"] ?? []).flatMap((x) => x.split(",")).map((x) => x.toUpperCase()),
+                capAdd: (a.flags["cap-add"] ?? []).flatMap((x) => x.split(",")).map((x) => x.toUpperCase()),
+                securityOpt: a.flags["security-opt"] ?? [],
             };
             if (tty && shellOnly) c.labels["sim.shell"] = cmd.join(" ");
             // Health check: --health-cmd, or the image's HEALTHCHECK
@@ -855,8 +876,8 @@ function inspectContainer(h: DockerHost, c: Container) {
         Image: `sha256:${c.imageId}`,
         Name: `/${c.name}`,
         RestartCount: c.restartCount,
-        HostConfig: { RestartPolicy: { Name: c.restart }, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
-        Mounts: c.mounts.map((m) => ({ Type: m.type, Name: m.type === "volume" ? m.source : undefined, Source: m.type === "volume" ? `/var/lib/docker/volumes/${m.source}/_data` : `/Users/captain/project/${m.source}`, Destination: m.target, RW: !m.readOnly })),
+        HostConfig: { RestartPolicy: { Name: c.restart }, ReadonlyRootfs: !!c.readOnlyRoot, CapDrop: c.capDrop?.length ? c.capDrop : null, CapAdd: c.capAdd?.length ? c.capAdd : null, SecurityOpt: c.securityOpt?.length ? c.securityOpt : null, Tmpfs: c.tmpfs?.length ? Object.fromEntries(c.tmpfs.map((t) => [t, ""])) : null, Memory: c.memoryMi ? Math.round(c.memoryMi * 1024 * 1024) : 0, PortBindings: Object.fromEntries(c.ports.map((p) => [`${p.container}/tcp`, [{ HostIp: "", HostPort: String(p.host) }]])) },
+        Mounts: c.mounts.map((m) => ({ Type: m.type, Name: m.type === "volume" ? m.source : undefined, Source: m.type === "volume" ? `/var/lib/docker/volumes/${m.source}/_data` : m.source.startsWith("/") ? m.source : `/Users/captain/project/${m.source}`, Destination: m.target, RW: !m.readOnly })),
         Config: { Hostname: c.id.slice(0, 12), User: c.user === "root" ? "" : c.user, Env: Object.entries(h.envOf(c)).map(([k, v]) => `${k}=${v}`), Cmd: c.cmd, Image: c.imageRef, WorkingDir: c.workdir },
         NetworkSettings: { IPAddress: c.ips.bridge ?? "", Networks: Object.fromEntries(c.networks.map((n) => [n, { IPAddress: c.ips[n] ?? "" }])) },
     };

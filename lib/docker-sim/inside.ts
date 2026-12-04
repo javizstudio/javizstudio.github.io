@@ -7,6 +7,11 @@ type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
 const out = (text: string): Line => ({ kind: "out", text });
 const err = (text: string): Line => ({ kind: "err", text });
 
+/** The docker CLI, set by cli.ts (a container with the Docker socket mounted can drive the host's Docker) */
+let dockerCli: ((h: DockerHost, tokens: string[]) => { lines: Line[]; ok: boolean }) | undefined;
+export const setDockerCli = (f: typeof dockerCli) => void (dockerCli = f);
+export const DOCKER_SOCKET = "/var/run/docker.sock";
+
 export type ExecExtra = { wrote: string[]; read?: string; readOk?: boolean; storage?: string; whoami?: string; sql?: { ok: boolean; rows?: number; table?: string }; http?: { status: number; target?: string; host?: string } };
 
 function words(line: string): string[] {
@@ -167,6 +172,20 @@ function runOne(h: DockerHost, c: Container, cmd: string[], user: string, bins: 
                     extra.wrote.push(abs(p));
                 }
             break;
+        case "docker": {
+            if (!c.mounts.some((m) => m.source === DOCKER_SOCKET) || !dockerCli) {
+                lines.push(err(`Cannot connect to the Docker daemon at unix://${DOCKER_SOCKET}. Is the docker daemon running?`));
+                return 1;
+            }
+            // Same daemon as the laptop: everything you can do outside, this container can do too
+            const r = dockerCli(h, rest);
+            h.memo.socketExec = { container: c.name, args: rest };
+            if (target) output = r.lines.map((l) => l.text);
+            else lines.push(...r.lines);
+            if (!r.ok) return 1;
+            if (!target) return 0;
+            break;
+        }
         case "whoami":
             output = [user];
             extra.whoami = user;
