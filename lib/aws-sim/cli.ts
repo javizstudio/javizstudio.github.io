@@ -8,6 +8,11 @@ import { arnOf, parsePolicy, type Identity, type PolicyDoc } from "./iam";
 import { query, toTable, toText } from "./query";
 import { autoscaling, ec2Net, elbv2, fis, lambda } from "./cli-compute";
 import { ensureDefaultVpc } from "./compute";
+import { cloudwatch, logs } from "./mg-monitor";
+import { cloudformation } from "./mg-cfn";
+import { organizations, ssm } from "./mg-ops";
+import { backup, cloudfront, wellarchitected } from "./mg-arch";
+import { budgets, ce, pricing, support } from "./mg-billing";
 import { ARCHIVE_WARNING, athena, comprehend, dynamodb, efs, events, glue, needsRestore, rds, s3apiExtra, sns, sqs, translate, validStorageClass } from "./services";
 
 export type Line = { kind: "cmd" | "out" | "err" | "info"; text: string };
@@ -20,7 +25,7 @@ export const CLI_VERSION = "aws-cli/2.24.5 Python/3.12.9 Darwin/24.3.0 exe/arm64
 export const iamTime = (t: number) => isoTime(t).replace("Z", "+00:00");
 export const pascal = (op: string) => op.split("-").map((w) => w[0]?.toUpperCase() + w.slice(1)).join("");
 /** Global services don't need a Region */
-const GLOBAL = ["iam", "sts", "s3", "s3api", "configure", "account", "organizations"];
+const GLOBAL = ["iam", "sts", "s3", "s3api", "configure", "account", "organizations", "cloudfront", "ce", "budgets"];
 
 export type Flags = Record<string, string[]>;
 function parseFlags(tokens: string[]): { flags: Flags; pos: string[] } {
@@ -146,10 +151,10 @@ export function awsCli(a: AwsAccount, argv: string[]): Out {
         log: (name, resources = [], params) => a.record({ name, source: `${svc === "s3api" ? "s3" : svc}.amazonaws.com`, region, identity: who.id, accessKey: who.keyId, readOnly: false, resources, params }),
     };
 
-    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice, elbv2, autoscaling, lambda, fis, efs, rds, dynamodb, sqs, sns, events, athena, glue, comprehend, translate };
+    const handlers: Record<string, (c: Ctx, op: string) => Out | { data: any; extra?: Record<string, any>; lines?: Line[] }> = { sts, ec2, account, iam, s3, s3api, cloudtrail, kms, secretsmanager, guardduty, configservice, elbv2, autoscaling, lambda, fis, efs, rds, dynamodb, sqs, sns, events, athena, glue, comprehend, translate, cloudwatch, logs, cloudformation, ssm, organizations, cloudfront, backup, wellarchitected, ce, budgets, pricing, support };
     if (["ec2", "elbv2", "autoscaling"].includes(svc)) ensureDefaultVpc(a, region);
     const h = handlers[svc];
-    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | athena | autoscaling | cloudtrail | comprehend | configservice | configure | dynamodb | ec2 | efs | elbv2 | events | fis | glue | guardduty | iam | kms | lambda | rds | s3 | s3api | secretsmanager | sns | sqs | sts | translate (and more in later worlds)`);
+    if (!h) return usage(`argument command: Invalid choice, valid choices are: account | athena | autoscaling | backup | budgets | ce | cloudformation | cloudfront | cloudtrail | cloudwatch | comprehend | configservice | configure | dynamodb | ec2 | efs | elbv2 | events | fis | glue | guardduty | iam | kms | lambda | logs | organizations | pricing | rds | s3 | s3api | secretsmanager | sns | sqs | ssm | sts | support | translate | wellarchitected`);
     const r = h(ctx, op);
     if ("verb" in r) return r;
     a.touch();

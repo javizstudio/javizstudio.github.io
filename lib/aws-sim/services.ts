@@ -106,10 +106,8 @@ export function tickSvc(a: AwsAccount) {
         deliver(a, r, { version: "0", id: a.uuid(), "detail-type": "Scheduled Event", source: "aws.events", account: ACCOUNT_ID, time: isoTime(now), region: r.region, resources: [`arn:aws:events:${r.region}:${ACCOUNT_ID}:rule/${r.name}`], detail: {} });
     }
     // The bill: RDS by the hour (twice for Multi-AZ), snapshots and EFS by the GB-month
-    let cost = 0;
-    for (const d of s.dbs) if (d.status !== "stopped") cost += ((DB_PRICES[d.cls] ?? 0.05) * (d.multiAz ? 2 : 1) * 2) / 3600;
-    for (const sn of s.snapshots) cost += ((sn.size * 0.05) / 730) * (2 / 3600);
-    a.cost += cost;
+    for (const d of s.dbs) if (d.status !== "stopped") a.charge("Amazon Relational Database Service", d.region, ((DB_PRICES[d.cls] ?? 0.05) * (d.multiAz ? 2 : 1) * 2) / 3600);
+    for (const sn of s.snapshots) a.charge("EC2 - Other", sn.region, ((sn.size * 0.05) / 730) * (2 / 3600));
 }
 
 // ---------- EventBridge: events from services, matched against rules ----------
@@ -137,7 +135,7 @@ function deliver(a: AwsAccount, r: Rule, ev: any) {
         }
     }
 }
-function publish(a: AwsAccount, topicArn: string, message: string, subject?: string) {
+export function publish(a: AwsAccount, topicArn: string, message: string, subject?: string) {
     const t = a.svc.topics.find((x) => x.arn === topicArn);
     if (!t) return undefined;
     const id = a.uuid();

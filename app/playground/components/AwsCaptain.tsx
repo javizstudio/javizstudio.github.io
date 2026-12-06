@@ -185,7 +185,7 @@ export default function AwsCaptain() {
     if (phase === "done") {
         return (
             <CourseDone
-                heading="Worlds 1 to 9 done!"
+                heading="Worlds 1 to 12 done!"
                 rank={rank}
                 total={stars + quizStars}
                 maxStars={maxStars}
@@ -331,6 +331,12 @@ export default function AwsCaptain() {
                                 setLines((l) => [...l, { kind: "info", text: "🖥 Console: IAM → Security credentials → Assign MFA device → Authenticator app. Two codes in a row, and the root user now has MFA." }]);
                                 complete(undefined);
                             }}
+                            onSupportPlan={() => {
+                                a.consoleSetSupportPlan("Business");
+                                setVersion(a.version);
+                                setLines((l) => [...l, { kind: "info", text: "🖥 Console: Support Center → Support plans → Business → Change plan. It applies right away and is billed monthly." }]);
+                                complete(undefined);
+                            }}
                         />
                     ) : (
                         <FilesPanel
@@ -367,7 +373,7 @@ export default function AwsCaptain() {
 // ---------- the account picture ----------
 const GEOS = ["North America", "South America", "Europe", "Middle East", "Africa", "Asia Pacific"] as const;
 
-function AccountView({ account: a, region, onRootMfa }: { account: AwsAccount; region: string; onRootMfa: () => void }) {
+function AccountView({ account: a, region, onRootMfa, onSupportPlan }: { account: AwsAccount; region: string; onRootMfa: () => void; onSupportPlan: () => void }) {
     const rootMfa = a.mfaActive({ kind: "root" });
     const rootKeys = a.keys.filter((k) => k.owner.kind === "root").length;
     const keysOf = (name: string) => a.keys.filter((k) => k.owner.kind === "user" && k.owner.name === name).length;
@@ -405,6 +411,16 @@ function AccountView({ account: a, region, onRootMfa }: { account: AwsAccount; r
                     </div>
                 ))}
             </div>
+
+            {/* Support plan (changed in the console only) */}
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-sm font-bold opacity-90">
+                🛟 Support plan: {a.mg.support}
+                {a.mg.support === "Basic" && (
+                    <button type="button" onClick={onSupportPlan} className="rounded-full bg-[#232f3e] px-2.5 py-0.5 text-xs font-bold text-white hover:bg-[#ff9900] hover:text-[#161e2d]">
+                        🖥 Change to Business (console)
+                    </button>
+                )}
+            </p>
 
             {/* IAM */}
             <p className="mt-3 text-sm font-bold opacity-90">🪪 IAM (global)</p>

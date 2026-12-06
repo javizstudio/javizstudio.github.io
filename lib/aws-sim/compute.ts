@@ -295,12 +295,10 @@ export function tickNet(a: AwsAccount) {
     for (const an of net.analyses) if (!an.result && now - an.started >= 2) an.result = analyze(a, an.pathId);
     // The bill: instances, NAT gateways and load balancers by the hour, EBS by the GB-month
     const perSec = (perHour: number) => (perHour / 3600) * 2;
-    let cost = 0;
-    for (const i of net.instances) if (i.state === "running" || i.state === "pending") cost += perSec(INSTANCE_TYPES[i.type]?.price ?? 0.02) * (i.market === "spot" ? 0.32 : 1);
-    for (const v of net.volumes) if (v.state !== "deleted") cost += perSec((v.size * 0.096) / 730);
-    for (const n of net.nats) if (n.state === "available" || n.state === "pending") cost += perSec(0.062);
-    cost += net.lbs.length * perSec(0.0243);
-    a.cost = (a.cost ?? 0) + cost;
+    for (const i of net.instances) if (i.state === "running" || i.state === "pending") a.charge("Amazon Elastic Compute Cloud - Compute", i.region, perSec(INSTANCE_TYPES[i.type]?.price ?? 0.02) * (i.market === "spot" ? 0.32 : 1));
+    for (const v of net.volumes) if (v.state !== "deleted") a.charge("EC2 - Other", v.region, perSec((v.size * 0.096) / 730));
+    for (const n of net.nats) if (n.state === "available" || n.state === "pending") a.charge("EC2 - Other", n.region, perSec(0.062));
+    for (const l of net.lbs) a.charge("Amazon Elastic Load Balancing", l.region, perSec(0.0243));
 }
 
 /** VPC Reachability Analyzer */

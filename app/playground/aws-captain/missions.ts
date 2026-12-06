@@ -1,6 +1,6 @@
 // Missions for AWS Captain. They run on the offline account in lib/aws-sim.
 
-import { ACCOUNT_ID, isPublicSubnet, launchInstance, type AwsAccount, type ExecResult, type Identity, type Instance } from "@/lib/aws-sim";
+import { ACCOUNT_ID, isoTime, isPublicSubnet, launchInstance, type AwsAccount, type ExecResult, type Identity, type Instance } from "@/lib/aws-sim";
 import type { SimMission, SimWorld } from "../components/sim";
 
 export const WORLDS: readonly SimWorld[] = [
@@ -13,6 +13,9 @@ export const WORLDS: readonly SimWorld[] = [
     { icon: "🪣", title: "Storage", summary: "S3 Glacier restores, versioning and undoing a delete, lifecycle rules, EBS snapshots copied to another Region, EFS shared across AZs, and the storage service map." },
     { icon: "🗄", title: "Databases", summary: "Private subnets and security group references, RDS Multi-AZ with the password in Secrets Manager, failover, read replicas, DynamoDB, and picking the right database." },
     { icon: "🧩", title: "Integration, analytics & AI", summary: "SQS queues, SNS fan-out, EventBridge rules on EC2 events, Athena SQL on S3, Comprehend and Translate, and the analytics and AI services." },
+    { icon: "🧭", title: "Management & governance", summary: "CloudWatch metrics, alarms and logs, infrastructure as code with CloudFormation, Systems Manager Run Command, AWS Organizations and service control policies." },
+    { icon: "🏛", title: "Architecture & migration", summary: "CloudFront at the edge, AWS Backup plans, a Well-Architected review, the six pillars and the Cloud Adoption Framework, disaster recovery strategies, and the 7 Rs of migration." },
+    { icon: "💰", title: "Billing, pricing & support", summary: "Cost Explorer and a forgotten Region, AWS Budgets with forecasts, cost allocation tags, the Price List API, support plans and Trusted Advisor." },
 ];
 
 export const RANKS = [
@@ -26,6 +29,9 @@ export const RANKS = [
     { from: 44, icon: "🪣", title: "Storage Keeper" },
     { from: 50, icon: "🗄", title: "Data Steward" },
     { from: 56, icon: "🧩", title: "Service Integrator" },
+    { from: 62, icon: "🧭", title: "Governor" },
+    { from: 69, icon: "🏛", title: "Architect" },
+    { from: 74, icon: "💰", title: "Cost Keeper" },
 ] as const;
 
 export function rankFor(completed: number, total: number) {
@@ -227,6 +233,138 @@ const queue = (a: AwsAccount) => a.svc.queues.find((q) => q.name === "orders");
 const topic = (a: AwsAccount) => a.svc.topics.find((t) => t.name === "order-events");
 
 const customerKey = (a: AwsAccount) => [...a.kms].reverse().find((k) => k.manager === "CUSTOMER" && k.state === "Enabled");
+
+// ---------- Worlds 10-12 helpers ----------
+const TOKYO = "ap-northeast-1";
+const OPS_TOPIC = `arn:aws:sns:${TOKYO}:${ACCOUNT_ID}:ops-alerts`;
+const alarm = (a: AwsAccount) => a.mg.alarms.find((x) => x.name === "high-cpu");
+const cpuStats = (a: AwsAccount) => `aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUUtilization --dimensions Name=AutoScalingGroupName,Value=web-asg --statistics Average --period 60 --start-time ${isoTime(a.now - 600)} --end-time ${isoTime(a.now)}`;
+const PUT_ALARM = `aws cloudwatch put-metric-alarm --alarm-name high-cpu --namespace AWS/EC2 --metric-name CPUUtilization --dimensions Name=AutoScalingGroupName,Value=web-asg --statistic Average --period 60 --evaluation-periods 2 --threshold 70 --comparison-operator GreaterThanThreshold --alarm-actions ${OPS_TOPIC}`;
+const DESCRIBE_ALARM = "aws cloudwatch describe-alarms --alarm-names high-cpu --query 'MetricAlarms[].[AlarmName,StateValue,StateReason]' --output text";
+const AUDIT_YAML = `AWSTemplateFormatVersion: "2010-09-09"
+Description: Audit logs bucket and queue, the same in every Region
+
+Parameters:
+  Env:
+    Type: String
+    Default: prod
+    AllowedValues: [prod, test]
+
+Resources:
+  AuditBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      # Bucket names are global, so put the Region and account in it
+      BucketName: !Sub "captain-audit-\${AWS::Region}-\${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+  AuditQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "audit-\${Env}"
+      VisibilityTimeout: 60
+
+Outputs:
+  BucketName:
+    Description: Where the audit logs go
+    Value: !Ref AuditBucket
+`;
+const stackIn = (a: AwsAccount, region: string) => a.mg.stacks.find((s) => s.name === "audit" && s.region === region && /^(CREATE|UPDATE)_COMPLETE$/.test(s.status));
+const SEND_PATCH = `aws ssm send-command --document-name AWS-RunShellScript --targets Key=tag:aws:autoscaling:groupName,Values=web-asg --parameters 'commands=["dnf -y upgrade --security"]' --comment "OpenSSL fix"`;
+const patchCmd = (a: AwsAccount) => [...a.mg.commands].reverse().find((x) => x.commands.some((c) => /upgrade|update/.test(c)));
+const invocations = (id: string) => `aws ssm list-command-invocations --command-id ${id} --details --query 'CommandInvocations[].[InstanceId,Status,CommandPlugins[0].Output]' --output text`;
+const sandbox = (a: AwsAccount) => a.mg.org?.accounts.find((x) => x.name === "sandbox");
+const sandboxOu = (a: AwsAccount) => a.mg.org?.ous.find((u) => u.name === "Sandbox");
+const ONLY_TOKYO = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlyTokyo",
+      "Effect": "Deny",
+      "NotAction": ["iam:*", "organizations:*", "sts:*", "support:*", "budgets:*", "ce:*", "cloudfront:*", "route53:*"],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": { "aws:RequestedRegion": "ap-northeast-1" }
+      }
+    }
+  ]
+}
+`;
+const dist = (a: AwsAccount) => a.mg.dists[a.mg.dists.length - 1];
+const BACKUP_PLAN = `{
+  "BackupPlanName": "shop-daily",
+  "Rules": [
+    {
+      "RuleName": "daily-35-days",
+      "TargetBackupVaultName": "shop-vault",
+      "ScheduleExpression": "cron(0 18 * * ? *)",
+      "StartWindowMinutes": 60,
+      "Lifecycle": { "DeleteAfterDays": 35 }
+    }
+  ]
+}
+`;
+const BACKUP_ROLE = `arn:aws:iam::${ACCOUNT_ID}:role/service-role/AWSBackupDefaultServiceRole`;
+const BACKUP_SELECTION = `{
+  "SelectionName": "shop-data",
+  "IamRoleArn": "${BACKUP_ROLE}",
+  "Resources": [
+    "arn:aws:rds:ap-northeast-1:${ACCOUNT_ID}:db:shop-db",
+    "arn:aws:elasticfilesystem:ap-northeast-1:${ACCOUNT_ID}:file-system/*"
+  ]
+}
+`;
+const START_BACKUP = `aws backup start-backup-job --backup-vault-name shop-vault --resource-arn arn:aws:rds:ap-northeast-1:${ACCOUNT_ID}:db:shop-db --iam-role-arn ${BACKUP_ROLE}`;
+const workload = (a: AwsAccount) => a.mg.workloads.find((w) => w.name === "shop");
+const CREATE_WORKLOAD = `aws wellarchitected create-workload --workload-name shop --description "Online shop" --environment PRODUCTION --aws-regions ap-northeast-1 --lenses wellarchitected --review-owner captain@example.com`;
+/** What you honestly built in this course */
+const REL_ANSWERS: [string, string[]][] = [
+    ["rel-backup", ["rel_backup_identified", "rel_backup_automated", "rel_backup_secured"]],
+    ["rel-fault-isolation", ["rel_fi_multiaz"]],
+    ["rel-withstand", ["rel_wcf_monitor", "rel_wcf_failover", "rel_wcf_autoheal"]],
+];
+const answerCmd = (id: string, q: string, picks: string[]) => `aws wellarchitected update-answer --workload-id ${id} --lens-alias wellarchitected --question-id ${q} --selected-choices ${picks.join(" ")}`;
+const LENS_REVIEW = (id: string) => `aws wellarchitected get-lens-review --workload-id ${id} --lens-alias wellarchitected --query 'LensReview.PillarReviewSummaries[].[PillarName,RiskCounts.HIGH,RiskCounts.MEDIUM,RiskCounts.NONE,RiskCounts.UNANSWERED]' --output table`;
+const ceBy = (key: string) => `aws ce get-cost-and-usage --time-period Start=2025-01-01,End=2025-03-01 --granularity MONTHLY --metrics UnblendedCost --group-by Type=DIMENSION,Key=${key} --query 'ResultsByTime[].[TimePeriod.Start,Groups[].[Keys[0],Metrics.UnblendedCost.Amount]]' --output text`;
+const loadTest = (a: AwsAccount) => a.net.instances.filter((i) => i.region === "us-east-1" && i.tags.Name === "load-test");
+/** Last months' bills: a normal month, then one with a forgotten load test in N. Virginia */
+function seedBill(a: AwsAccount) {
+    if (a.mg.bill.length) return;
+    const base: [string, number][] = [["Amazon Elastic Compute Cloud - Compute", 61.2], ["EC2 - Other", 48.9], ["Amazon Elastic Load Balancing", 19.1], ["Amazon Relational Database Service", 92.4], ["Amazon Simple Storage Service", 3.1], ["Amazon Elastic File System", 1.6], ["AmazonCloudWatch", 2.3]];
+    const add = (month: string, share: number) => {
+        for (const [service, usd] of base) a.mg.bill.push({ month, service, region: TOKYO, usd: +(usd * share).toFixed(4), team: "shop" });
+    };
+    add("2025-01", 1);
+    add("2025-02", 28 / 31);
+    add("2025-03", 12.4 / 31);
+    // Three m7i.large in us-east-1 since 2 February: $0.1008 an hour each
+    a.mg.bill.push({ month: "2025-02", service: "Amazon Elastic Compute Cloud - Compute", region: "us-east-1", usd: 3 * 0.1008 * 24 * 27, team: "data" }, { month: "2025-02", service: "EC2 - Other", region: "us-east-1", usd: 1.85, team: "data" });
+    a.mg.bill.push({ month: "2025-03", service: "Amazon Elastic Compute Cloud - Compute", region: "us-east-1", usd: 3 * 0.1008 * 24 * 12.4, team: "data" }, { month: "2025-03", service: "EC2 - Other", region: "us-east-1", usd: 0.85, team: "data" });
+}
+const BUDGET_JSON = `{
+  "BudgetName": "monthly-cost",
+  "BudgetLimit": { "Amount": "300", "Unit": "USD" },
+  "TimeUnit": "MONTHLY",
+  "BudgetType": "COST"
+}
+`;
+const NOTIFY_JSON = `[
+  {
+    "Notification": { "NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 80, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "captain@example.com" }]
+  },
+  {
+    "Notification": { "NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN", "Threshold": 100, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "captain@example.com" }]
+  }
+]
+`;
+const CREATE_BUDGET = `aws budgets create-budget --account-id ${ACCOUNT_ID} --budget file://budget.json --notifications-with-subscribers file://notifications.json`;
+const DESCRIBE_BUDGETS = `aws budgets describe-budgets --account-id ${ACCOUNT_ID} --query 'Budgets[].[BudgetName,BudgetLimit.Amount,CalculatedSpend.ActualSpend.Amount,CalculatedSpend.ForecastedSpend.Amount]' --output table`;
+const CE_TEAM = "aws ce get-cost-and-usage --time-period Start=2025-03-01,End=2025-04-01 --granularity MONTHLY --metrics UnblendedCost --group-by Type=TAG,Key=Team --query 'ResultsByTime[].Groups[].[Keys[0],Metrics.UnblendedCost.Amount]' --output table";
+const priceCmd = (region: string) => `aws pricing get-products --region us-east-1 --service-code AmazonEC2 --filters Type=TERM_MATCH,Field=instanceType,Value=t3.micro Type=TERM_MATCH,Field=regionCode,Value=${region} Type=TERM_MATCH,Field=operatingSystem,Value=Linux --max-results 1`;
+const TA_CHECKS = "aws support describe-trusted-advisor-checks --language en --region us-east-1 --query 'checks[].[id,category,name]' --output text";
+const TA_RESULT = "aws support describe-trusted-advisor-check-result --check-id Qch7DwouX1 --language en --region us-east-1";
 
 export const missions: Mission[] = [
     // ================= World 1: Cloud & global infrastructure =================
@@ -1555,6 +1693,405 @@ export const missions: Mission[] = [
         learned: "That's the last of the big service families in the Technology domain. Worlds 10-12 cover management, architecture and migration, and billing.",
         quiz: { question: "A workflow with retries and branches across Lambda functions: use…", options: ["AWS Step Functions", "Amazon SQS", "Amazon Kinesis"], answer: 0 },
         solve: [roundSolve("integround")],
+    },
+    // ================= World 10: Management & governance =================
+    {
+        id: "alarm",
+        world: 9,
+        icon: "🚨",
+        title: "A CloudWatch alarm",
+        story: "CloudWatch collects metrics from every service, for free at the basic level. Look at web-asg's average CPU, then make an alarm that tells the on-call team (an SNS topic, ops-alerts) when it stays above 70% for 2 minutes. Then send heavy traffic with hey and watch it fire.",
+        goal: "Read web-asg's CPU metric, create the ops-alerts topic and the alarm high-cpu, start the load, and see the alarm in the ALARM state.",
+        hint: (a) => {
+            if (!a.memo.sawCpu) return cpuStats(a);
+            if (!a.svc.topics.some((t) => t.arn === OPS_TOPIC)) return "aws sns create-topic --name ops-alerts";
+            if (!alarm(a)) return PUT_ALARM;
+            if (alarm(a)!.state !== "ALARM" && !(a.net.load && a.now < a.net.load.until && a.net.load.rps >= 3200)) return `hey -z 5m -c 200 http://${lb(a)!.dns}/`;
+            return DESCRIBE_ALARM;
+        },
+        check: (a, r) => {
+            if (verb(r) === "cloudwatch get-metric-statistics" && (r?.extra.datapoints ?? 0) > 0) a.memo.sawCpu = true;
+            return !!a.memo.sawCpu && verb(r) === "cloudwatch describe-alarms" && !!(r?.extra.alarms as { name: string; state: string; actions: string[] }[] | undefined)?.some((x) => x.name === "high-cpu" && x.state === "ALARM" && x.actions.includes(OPS_TOPIC));
+        },
+        learned: "\"Threshold Crossed: 2 datapoints … were greater than the threshold (70.0)\", and the alarm published to ops-alerts (see describe-alarm-history). Subscribe an email address or a chat channel to the topic and people get paged. Alarms can also scale an Auto Scaling group or stop, reboot or recover an instance.",
+        quiz: { question: "Which service watches metrics and raises alarms?", options: ["Amazon CloudWatch", "AWS CloudTrail", "AWS Config"], answer: 0 },
+        solve: [(a) => cpuStats(a), "aws sns create-topic --name ops-alerts", PUT_ALARM, (a) => `hey -z 5m -c 200 http://${lb(a)!.dns}/`, { waitFor: (a) => alarm(a)?.state === "ALARM" }, { waitFor: (a) => alarm(a)?.state === "ALARM" }, DESCRIBE_ALARM],
+    },
+    {
+        id: "logs",
+        world: 9,
+        icon: "📜",
+        title: "CloudWatch Logs",
+        story: "Everything a Lambda function prints goes to CloudWatch Logs, plus a START, END and REPORT line for every invocation, in the log group /aws/lambda/hello. By default logs are kept forever, and you pay for the storage. Invoke hello, read its log, and keep it for 30 days only.",
+        goal: "Invoke hello, tail its log group, set a 30-day retention, and list the log groups.",
+        hint: (a) => {
+            if (!a.memo.invokedForLogs) return INVOKE;
+            if (!a.memo.sawLogs) return "aws logs tail /aws/lambda/hello";
+            if (a.mg.logRetention["/aws/lambda/hello"] !== 30) return "aws logs put-retention-policy --log-group-name /aws/lambda/hello --retention-in-days 30";
+            return "aws logs describe-log-groups --log-group-name-prefix /aws/lambda/ --query 'logGroups[].[logGroupName,retentionInDays]' --output text";
+        },
+        check: (a, r) => {
+            if (verb(r) === "lambda invoke" && r?.ok) a.memo.invokedForLogs = true;
+            if (verb(r) === "logs tail" && (r?.extra.events ?? 0) > 0 && a.memo.invokedForLogs) a.memo.sawLogs = true;
+            return !!a.memo.sawLogs && a.mg.logRetention["/aws/lambda/hello"] === 30 && verb(r) === "logs describe-log-groups";
+        },
+        learned: "The REPORT line shows the duration, the billed duration and the memory used: what Lambda charges for. Logs older than 30 days are now deleted automatically. CloudWatch Logs Insights queries logs with a SQL-like language, and metric filters turn log lines (like ERROR) into metrics you can alarm on.",
+        quiz: { question: "Where does a Lambda function's output go by default?", options: ["Amazon CloudWatch Logs", "Amazon S3", "AWS CloudTrail"], answer: 0 },
+        solve: [INVOKE, "aws logs tail /aws/lambda/hello", "aws logs put-retention-policy --log-group-name /aws/lambda/hello --retention-in-days 30", "aws logs describe-log-groups --log-group-name-prefix /aws/lambda/ --query 'logGroups[].[logGroupName,retentionInDays]' --output text"],
+    },
+    {
+        id: "cfn",
+        world: 9,
+        icon: "📐",
+        title: "Infrastructure as code",
+        story: "Every Region needs the same audit setup: a versioned bucket and a queue. Built by hand twice, the two would drift apart. audit.yaml (in Files) describes it as an AWS CloudFormation template. Deploy it as a stack in Tokyo, and again in Ireland (eu-west-1). Same template, same result.",
+        goal: "Deploy audit.yaml as the stack audit in ap-northeast-1 and in eu-west-1, then list the resources of the Ireland stack.",
+        files: { "audit.yaml": AUDIT_YAML },
+        hint: (a) => {
+            if (!stackIn(a, TOKYO)) return "aws cloudformation deploy --template-file audit.yaml --stack-name audit";
+            if (!stackIn(a, "eu-west-1")) return "aws cloudformation deploy --template-file audit.yaml --stack-name audit --region eu-west-1";
+            return "aws cloudformation describe-stack-resources --stack-name audit --region eu-west-1 --query 'StackResources[].[LogicalResourceId,ResourceType,PhysicalResourceId,ResourceStatus]' --output text";
+        },
+        check: (a, r) => !!stackIn(a, TOKYO) && !!stackIn(a, "eu-west-1") && verb(r) === "cloudformation describe-stack-resources" && !!r?.ok,
+        learned: "Two identical stacks from one template. The bucket name has ${AWS::Region} and ${AWS::AccountId} in it because bucket names are global: a fixed name would fail in the second Region and the stack would roll back. Change the template and deploy again to update; delete the stack to remove what it made. The AWS CDK lets you write the same thing in TypeScript or Python.",
+        quiz: { question: "Which service creates AWS resources from a template?", options: ["AWS CloudFormation", "AWS Config", "AWS Systems Manager"], answer: 0 },
+        solve: ["aws cloudformation deploy --template-file audit.yaml --stack-name audit", "aws cloudformation deploy --template-file audit.yaml --stack-name audit --region eu-west-1", "aws cloudformation describe-stack-resources --stack-name audit --region eu-west-1 --query 'StackResources[].[LogicalResourceId,ResourceType,PhysicalResourceId,ResourceStatus]' --output text"],
+    },
+    {
+        id: "runcommand",
+        world: 9,
+        icon: "🛠",
+        title: "Patch without SSH",
+        story: "A security fix for OpenSSL is out. Instead of logging in to every server, AWS Systems Manager Run Command runs a script on many instances at once, picked by tag, with no SSH keys and no open port 22. (Amazon Linux comes with the SSM Agent; in this account the instances also have a role that lets it talk to Systems Manager.)",
+        goal: "List the managed instances, run dnf -y upgrade --security on every web-asg instance by tag, and check that each one succeeded.",
+        hint: (a) => {
+            if (!a.memo.sawManaged) return "aws ssm describe-instance-information --query 'InstanceInformationList[].[InstanceId,PingStatus,PlatformName,IPAddress]' --output text";
+            const x = patchCmd(a);
+            return x ? invocations(x.id) : SEND_PATCH;
+        },
+        check: (a, r) => {
+            if (verb(r) === "ssm describe-instance-information" && (r?.extra.managed?.length ?? 0) > 0) a.memo.sawManaged = true;
+            const inv = r?.extra.invocations as { status: string }[] | undefined;
+            return !!a.memo.sawManaged && verb(r) === "ssm list-command-invocations" && !!inv && inv.length >= 2 && inv.every((x) => x.status === "Success") && !!patchCmd(a);
+        },
+        learned: "Every web server upgraded nginx and openssl-libs, and you never opened SSH. Patch Manager does this on a schedule, Session Manager gives you a shell without SSH or a bastion host, and Parameter Store keeps configuration values and secrets. All of them are part of Systems Manager.",
+        quiz: { question: "How can you run a command on 50 instances without SSH?", options: ["Systems Manager Run Command", "CloudFormation", "Amazon Inspector"], answer: 0 },
+        solve: ["aws ssm describe-instance-information --query 'InstanceInformationList[].[InstanceId,PingStatus,PlatformName,IPAddress]' --output text", SEND_PATCH, { waitFor: (a) => !!patchCmd(a)?.runs.every((x) => x.status === "Success") }, (a) => invocations(patchCmd(a)!.id)],
+    },
+    {
+        id: "org",
+        world: 9,
+        icon: "🏢",
+        title: "AWS Organizations",
+        story: "The team wants a sandbox to experiment in, with no risk to production. Accounts are the strongest boundary AWS has. Create an organization (your account becomes the management account) and a new member account for the sandbox. You still get one bill for all of them: consolidated billing.",
+        goal: "Create the organization, create the account sandbox (sandbox@example.com), and list the accounts once it's ready.",
+        hint: (a) => {
+            const o = a.mg.org;
+            if (!o) return "aws organizations create-organization --feature-set ALL";
+            const req = o.requests.find((x) => x.name === "sandbox");
+            if (!req) return "aws organizations create-account --email sandbox@example.com --account-name sandbox";
+            if (req.state !== "SUCCEEDED") return `aws organizations describe-create-account-status --create-account-request-id ${req.id}`;
+            return "aws organizations list-accounts --query 'Accounts[].[Name,Id,Email,JoinedMethod]' --output text";
+        },
+        check: (_a, r) => verb(r) === "organizations list-accounts" && !!(r?.extra.accounts as string[] | undefined)?.includes("sandbox"),
+        learned: "Two accounts, one organization: yours (the management account, which pays the bill) and sandbox. Consolidated billing also adds up usage across accounts for volume discounts, and shares Reserved Instance and Savings Plans discounts. Use separate accounts for production, development and experiments.",
+        quiz: { question: "Which feature gives several AWS accounts a single bill?", options: ["Consolidated billing in AWS Organizations", "AWS Budgets", "Cost allocation tags"], answer: 0 },
+        solve: ["aws organizations create-organization --feature-set ALL", "aws organizations create-account --email sandbox@example.com --account-name sandbox", { waitFor: (a) => !!sandbox(a) }, "aws organizations list-accounts --query 'Accounts[].[Name,Id,Email,JoinedMethod]' --output text"],
+    },
+    {
+        id: "scp",
+        world: 9,
+        icon: "🚧",
+        title: "Service control policies",
+        story: "Guardrails for the sandbox: it may only use Tokyo. A service control policy (SCP) sets the most that any user or role in an account may do, even its administrators. Put sandbox in an organizational unit (OU) called Sandbox, turn on SCPs, and attach only-tokyo.json to the OU.",
+        goal: "Create the Sandbox OU, move sandbox into it, enable SCPs, create the only-tokyo policy and attach it to the OU, then list the OU's policies.",
+        files: { "only-tokyo.json": ONLY_TOKYO },
+        hint: (a) => {
+            const o = a.mg.org!;
+            const ou = sandboxOu(a);
+            if (!ou) return `aws organizations create-organizational-unit --parent-id ${o.rootId} --name Sandbox`;
+            if (sandbox(a)?.parent !== ou.id) return `aws organizations move-account --account-id ${sandbox(a)?.id} --source-parent-id ${o.rootId} --destination-parent-id ${ou.id}`;
+            if (!o.scpEnabled) return `aws organizations enable-policy-type --root-id ${o.rootId} --policy-type SERVICE_CONTROL_POLICY`;
+            const p = o.policies.find((x) => x.name === "only-tokyo");
+            if (!p) return 'aws organizations create-policy --name only-tokyo --type SERVICE_CONTROL_POLICY --description "Sandbox may only use Tokyo" --content file://only-tokyo.json';
+            if (!p.targets.includes(ou.id)) return `aws organizations attach-policy --policy-id ${p.id} --target-id ${ou.id}`;
+            return `aws organizations list-policies-for-target --target-id ${ou.id} --filter SERVICE_CONTROL_POLICY --query 'Policies[].[Name,Id,AwsManaged]' --output text`;
+        },
+        check: (a, r) => {
+            const ou = sandboxOu(a);
+            return !!ou && sandbox(a)?.parent === ou.id && verb(r) === "organizations list-policies-for-target" && r?.extra.target === ou.id && !!(r.extra.policies as string[]).includes("only-tokyo");
+        },
+        learned: "The OU has FullAWSAccess (attached everywhere when SCPs are turned on) and only-tokyo. An SCP never grants anything: IAM policies still have to allow an action, and the SCP can only take permissions away. SCPs don't apply to the management account. AWS Control Tower sets up accounts, OUs and guardrails like this for you (a landing zone).",
+        quiz: { question: "A service control policy can…", options: ["Limit what every user and role in member accounts can do", "Give a user extra permissions", "Encrypt data in an account"], answer: 0 },
+        solve: [
+            (a) => `aws organizations create-organizational-unit --parent-id ${a.mg.org!.rootId} --name Sandbox`,
+            (a) => `aws organizations move-account --account-id ${sandbox(a)!.id} --source-parent-id ${a.mg.org!.rootId} --destination-parent-id ${sandboxOu(a)!.id}`,
+            (a) => `aws organizations enable-policy-type --root-id ${a.mg.org!.rootId} --policy-type SERVICE_CONTROL_POLICY`,
+            'aws organizations create-policy --name only-tokyo --type SERVICE_CONTROL_POLICY --description "Sandbox may only use Tokyo" --content file://only-tokyo.json',
+            (a) => `aws organizations attach-policy --policy-id ${a.mg.org!.policies.find((x) => x.name === "only-tokyo")!.id} --target-id ${sandboxOu(a)!.id}`,
+            (a) => `aws organizations list-policies-for-target --target-id ${sandboxOu(a)!.id} --filter SERVICE_CONTROL_POLICY --query 'Policies[].[Name,Id,AwsManaged]' --output text`,
+        ],
+    },
+    {
+        id: "govround",
+        world: 9,
+        icon: "🧭",
+        title: "Management & governance, exam style",
+        story: "Answer 10 questions on monitoring, operations and governance; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "CloudWatch: metrics, alarms, logs. CloudTrail: who called which API. Config: resource settings over time. CloudFormation/CDK: infrastructure as code. Systems Manager: run commands, patch, sessions, parameters. Organizations + SCPs, Control Tower, Service Catalog.",
+        round: { title: "Management & governance", pass: 7, ids: ["g-cloudwatch", "g-cwlogs", "s-cloudtrail", "g-cfn", "g-cdk", "g-ssm", "g-org", "g-scp", "g-controltower", "g-servicecatalog"] },
+        check: roundDone("govround", 7),
+        learned: "Monitoring (CloudWatch), auditing (CloudTrail, Config), automation (CloudFormation, Systems Manager) and multi-account governance (Organizations, Control Tower) come up all over the exam.",
+        quiz: { question: "Which service sets up a multi-account environment with guardrails?", options: ["AWS Control Tower", "AWS Trusted Advisor", "Amazon Inspector"], answer: 0 },
+        solve: [roundSolve("govround")],
+    },
+
+    // ================= World 11: Architecture & migration =================
+    {
+        id: "cloudfront",
+        world: 10,
+        icon: "🌐",
+        title: "CloudFront at the edge",
+        story: "Customers now come from all over the world. Amazon CloudFront serves the shop from hundreds of edge locations close to them and caches the pages, so many requests never reach your servers in Tokyo. Put a distribution in front of shop-alb.",
+        goal: "Create a CloudFront distribution for the load balancer, wait until it's Deployed, and get a cache hit (x-cache: Hit from cloudfront).",
+        hint: (a) => {
+            const d = dist(a);
+            if (!d) return `aws cloudfront create-distribution --origin-domain-name ${lb(a)!.dns} --default-root-object index.html`;
+            if (d.status !== "Deployed") return `aws cloudfront get-distribution --id ${d.id} --query 'Distribution.[Status,DomainName]' --output text`;
+            return `curl -I https://${d.domain}`;
+        },
+        check: (a, r) => r?.tool === "curl" && r.extra.http?.cache === "Hit" && r.extra.http?.host === dist(a)?.domain,
+        learned: "The first request was a Miss (CloudFront fetched the page from the load balancer); the next one was a Hit, served from the edge location (x-amz-cf-pop) without touching your servers. CloudFront also gives you HTTPS, AWS Shield Standard against DDoS, and AWS WAF if you add it. Changed a page? aws cloudfront create-invalidation --paths '/*'.",
+        quiz: { question: "What makes a website faster for users far from its Region?", options: ["Amazon CloudFront", "A larger EC2 instance", "Amazon EBS"], answer: 0 },
+        solve: [(a) => `aws cloudfront create-distribution --origin-domain-name ${lb(a)!.dns} --default-root-object index.html`, { waitFor: (a) => dist(a)?.status === "Deployed" }, (a) => `curl -I https://${dist(a)!.domain}`, (a) => `curl -I https://${dist(a)!.domain}`],
+    },
+    {
+        id: "backup",
+        world: 10,
+        icon: "💾",
+        title: "AWS Backup",
+        story: "Backups made by hand get forgotten. AWS Backup backs up many services on a schedule, from one place: a vault (where backups are kept), a plan (when, and for how long) and a selection (what). Make a daily plan for the shop database and file systems, then run one backup now to be sure it works.",
+        goal: "Create the vault shop-vault, the plan from backup-plan.json, the selection from backup-selection.json, start an on-demand backup of shop-db, and see the completed recovery point.",
+        files: { "backup-plan.json": BACKUP_PLAN, "backup-selection.json": BACKUP_SELECTION },
+        hint: (a) => {
+            const m = a.mg;
+            if (!m.vaults.some((v) => v.name === "shop-vault")) return "aws backup create-backup-vault --backup-vault-name shop-vault";
+            const p = m.plans.find((x) => x.name === "shop-daily");
+            if (!p) return "aws backup create-backup-plan --backup-plan file://backup-plan.json";
+            if (!m.selections.some((s) => s.planId === p.id)) return `aws backup create-backup-selection --backup-plan-id ${p.id} --backup-selection file://backup-selection.json`;
+            if (!m.jobs.some((j) => j.resourceType === "RDS")) return START_BACKUP;
+            if (!m.jobs.some((j) => j.resourceType === "RDS" && j.state === "COMPLETED")) return "aws backup list-backup-jobs --query 'BackupJobs[].[ResourceType,State,PercentDone]' --output text";
+            return "aws backup list-recovery-points-by-backup-vault --backup-vault-name shop-vault --query 'RecoveryPoints[].[ResourceType,Status,RecoveryPointArn]' --output text";
+        },
+        check: (a, r) => {
+            const p = a.mg.plans.find((x) => x.name === "shop-daily");
+            return !!p && a.mg.selections.some((s) => s.planId === p.id) && verb(r) === "backup list-recovery-points-by-backup-vault" && !!(r?.extra.points as { type: string }[] | undefined)?.some((x) => x.type === "RDS");
+        },
+        learned: "One completed recovery point now, and a backup of the database and every EFS file system each night at 18:00 UTC, kept for 35 days. AWS Backup can also copy backups to another Region or account, and lock a vault so nobody (not even root) can delete backups early. That covers the backup-and-restore disaster recovery strategy.",
+        quiz: { question: "Which service manages backups across RDS, EFS, DynamoDB and EBS from one place?", options: ["AWS Backup", "Amazon S3 Glacier", "AWS Storage Gateway"], answer: 0 },
+        solve: [
+            "aws backup create-backup-vault --backup-vault-name shop-vault",
+            "aws backup create-backup-plan --backup-plan file://backup-plan.json",
+            (a) => `aws backup create-backup-selection --backup-plan-id ${a.mg.plans.find((x) => x.name === "shop-daily")!.id} --backup-selection file://backup-selection.json`,
+            START_BACKUP,
+            { waitFor: (a) => a.mg.jobs.some((j) => j.resourceType === "RDS" && j.state === "COMPLETED") },
+            "aws backup list-recovery-points-by-backup-vault --backup-vault-name shop-vault --query 'RecoveryPoints[].[ResourceType,Status,RecoveryPointArn]' --output text",
+        ],
+    },
+    {
+        id: "wellarch",
+        world: 10,
+        icon: "🏛",
+        title: "A Well-Architected review",
+        story: "The AWS Well-Architected Tool reviews a workload against the six pillars of the Well-Architected Framework, question by question, and shows where the risks are. Review the shop's Reliability pillar, answering honestly from what you've built in this course.",
+        goal: "Create the workload shop, answer the three Reliability questions, and get a review with no high risks and nothing unanswered in Reliability.",
+        hint: (a) => {
+            const w = workload(a);
+            if (!w) return CREATE_WORKLOAD;
+            if (!a.memo.sawWaQuestions) return `aws wellarchitected list-answers --workload-id ${w.id} --lens-alias wellarchitected --pillar-id reliability --query 'AnswerSummaries[].[QuestionId,Risk,QuestionTitle]' --output text`;
+            const next = REL_ANSWERS.find(([q]) => !w.answers[q]);
+            if (next) return answerCmd(w.id, next[0], next[1]);
+            return LENS_REVIEW(w.id);
+        },
+        check: (a, r) => {
+            if (verb(r) === "wellarchitected list-answers" && r?.extra.pillar === "reliability") a.memo.sawWaQuestions = true;
+            const rel = (r?.extra.review as Record<string, Record<string, number>> | undefined)?.reliability;
+            return verb(r) === "wellarchitected get-lens-review" && !!rel && rel.HIGH === 0 && rel.UNANSWERED === 0;
+        },
+        learned: "Reliability: no high risks, but two medium ones. You've never tested restoring a backup, and the shop runs in one Region. Medium risks are items to improve, not failures. The other five pillars are still to review: Operational Excellence, Security, Performance Efficiency, Cost Optimization and Sustainability.",
+        quiz: { question: "Which tool reviews your workload against the Well-Architected pillars?", options: ["AWS Well-Architected Tool", "AWS Trusted Advisor", "AWS Config"], answer: 0 },
+        solve: [CREATE_WORKLOAD, (a) => `aws wellarchitected list-answers --workload-id ${workload(a)!.id} --lens-alias wellarchitected --pillar-id reliability --query 'AnswerSummaries[].[QuestionId,Risk,QuestionTitle]' --output text`, ...REL_ANSWERS.map(([q, picks]) => (a: AwsAccount) => answerCmd(workload(a)!.id, q, picks)), (a) => LENS_REVIEW(workload(a)!.id)],
+    },
+    {
+        id: "waround",
+        world: 10,
+        icon: "📏",
+        title: "Well-Architected & CAF, exam style",
+        story: "Answer 10 questions on the Well-Architected Framework, the Cloud Adoption Framework and disaster recovery; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "Six pillars and their design principles. CAF perspectives: Business, People, Governance (business side); Platform, Security, Operations (technical side). DR from cheapest to fastest: backup and restore, pilot light, warm standby, multi-site active/active. RPO = data you can lose, RTO = time to recover.",
+        round: { title: "Well-Architected & CAF", pass: 7, ids: ["w-pillars", "w-opex", "w-security", "w-perf", "w-cost", "w-sustain", "w-caf", "w-cafbiz", "w-dr", "w-rpo"] },
+        check: roundDone("waround", 7),
+        learned: "The Well-Architected Framework is how AWS thinks about good architecture, the CAF is how it thinks about moving an organization to the cloud, and both are in the Cloud Concepts domain.",
+        quiz: { question: "Which DR strategy keeps a scaled-down but fully working copy running all the time?", options: ["Warm standby", "Backup and restore", "Pilot light"], answer: 0 },
+        solve: [roundSolve("waround")],
+    },
+    {
+        id: "miground",
+        world: 10,
+        icon: "🚚",
+        title: "Migration, exam style",
+        story: "A company wants to move 200 servers to AWS. Answer 10 questions on the migration strategies (the 7 Rs) and the services that help; you need 7 right.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "Rehost = lift and shift (Application Migration Service). Replatform = small changes (e.g. to RDS). Refactor = rebuild cloud-native. Repurchase = switch to SaaS. Retire, Retain, Relocate. DMS moves databases, DataSync moves files, Snowball moves data offline, Migration Hub tracks it all.",
+        round: { title: "Migration", pass: 7, ids: ["m-rehost", "m-replatform", "m-refactor", "m-repurchase", "m-retire", "m-mgn", "m-dms", "m-datasync", "m-hub", "m-evaluator"] },
+        check: roundDone("miground", 7),
+        learned: "Most migrations mix strategies: rehost first to get out of the data center, then replatform and refactor the parts that matter. The exam asks you to match a scenario to the R and the service.",
+        quiz: { question: "Moving a server to EC2 without changing it is called…", options: ["Rehosting (lift and shift)", "Refactoring", "Repurchasing"], answer: 0 },
+        solve: [roundSolve("miground")],
+    },
+
+    // ================= World 12: Billing, pricing & support =================
+    {
+        id: "costexplorer",
+        world: 11,
+        icon: "🔍",
+        title: "Why did the bill double?",
+        story: "Finance noticed that February's bill was almost twice January's. AWS Cost Explorer shows where the money goes. Group the last two months by service, then by Region, find what is running where nobody looks, and stop it.",
+        goal: "Compare January and February by service and by Region in Cost Explorer, find the forgotten instances, and terminate them.",
+        setup: (a) => {
+            seedBill(a);
+            for (let k = 0; k < 3; k++) launchInstance(a, { region: "us-east-1", type: "m7i.large", ami: AL2023, tags: { Name: "load-test", Team: "data" } });
+        },
+        hint: (a) => {
+            if (!a.memo.ceService) return ceBy("SERVICE");
+            if (!a.memo.ceRegion) return ceBy("REGION");
+            if (!a.memo.sawUse1) return "aws ec2 describe-instances --region us-east-1 --query 'Reservations[].Instances[].[InstanceId,InstanceType,State.Name,LaunchTime]' --output text";
+            const live = loadTest(a).filter((i) => i.state !== "terminated" && i.state !== "shutting-down");
+            return live.length ? `aws ec2 terminate-instances --region us-east-1 --instance-ids ${live.map((i) => i.id).join(" ")}` : "aws ec2 describe-instances --region us-east-1 --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text";
+        },
+        check: (a, r) => {
+            if (verb(r) === "ce get-cost-and-usage") {
+                const g = (r?.extra.groupBy as string[] | undefined) ?? [];
+                if (g.includes("DIMENSION:SERVICE")) a.memo.ceService = true;
+                if (g.includes("DIMENSION:REGION")) a.memo.ceRegion = true;
+            }
+            if (verb(r) === "ec2 describe-instances" && r?.extra.region === "us-east-1") a.memo.sawUse1 = true;
+            const lt = loadTest(a);
+            return !!a.memo.ceService && !!a.memo.ceRegion && lt.length === 3 && lt.every((i) => i.state === "terminated" || i.state === "shutting-down");
+        },
+        learned: "Three m7i.large instances from a load test in February, in us-east-1, where nobody looks: about $220 a month. Cost Explorer shows up to 13 months back and forecasts up to 12 months ahead, grouped or filtered by service, Region, account or tag. AWS Cost Anomaly Detection would have emailed you about the spike.",
+        quiz: { question: "Which tool shows your costs over time, grouped by service or Region?", options: ["AWS Cost Explorer", "AWS Pricing Calculator", "AWS Artifact"], answer: 0 },
+        solve: [ceBy("SERVICE"), ceBy("REGION"), "aws ec2 describe-instances --region us-east-1 --query 'Reservations[].Instances[].[InstanceId,InstanceType,State.Name,LaunchTime]' --output text", (a) => `aws ec2 terminate-instances --region us-east-1 --instance-ids ${loadTest(a).map((i) => i.id).join(" ")}`],
+    },
+    {
+        id: "budget",
+        world: 11,
+        icon: "💰",
+        title: "A budget with alerts",
+        story: "Cost Explorer looks back; AWS Budgets looks ahead. Make a monthly cost budget of $300 with two alerts by email: one when actual costs pass 80%, and one when the forecast for the month passes 100%.",
+        goal: "Create the monthly-cost budget with both notifications, then check its actual and forecasted spend.",
+        files: { "budget.json": BUDGET_JSON, "notifications.json": NOTIFY_JSON },
+        hint: (a) => (a.mg.budgets.some((b) => b.name === "monthly-cost") ? DESCRIBE_BUDGETS : CREATE_BUDGET),
+        check: (a, r) => verb(r) === "budgets describe-budgets" && (a.mg.budgets.find((b) => b.name === "monthly-cost")?.notifications.length ?? 0) >= 2,
+        learned: "About $180 spent so far, but the forecast for March is over $300: it assumes the rest of the month looks like the first part, load test included. So the FORECASTED alert would email you today. Budgets can also track usage, and Savings Plans or Reserved Instance coverage; budget actions can apply a policy or stop instances automatically.",
+        quiz: { question: "You want an email before costs go over $300 this month. Use…", options: ["AWS Budgets", "AWS Cost Explorer", "AWS Trusted Advisor"], answer: 0 },
+        solve: [CREATE_BUDGET, DESCRIBE_BUDGETS],
+    },
+    {
+        id: "costtags",
+        world: 11,
+        icon: "🏷",
+        title: "Cost allocation tags",
+        story: "Who spends what? Teammates tag their resources with Team (shop or data). Tags don't appear in billing until you activate them as cost allocation tags, in the management account.",
+        goal: "List the cost allocation tags, activate Team, and see this month's costs grouped by Team.",
+        setup: (a) => {
+            if (!a.mg.costTags.length) a.mg.costTags.push({ key: "Team", type: "UserDefined", status: "Inactive", updated: a.now - 86400 * 40 }, { key: "Name", type: "UserDefined", status: "Inactive", updated: a.now - 86400 * 40 }, { key: "aws:createdBy", type: "AWSGenerated", status: "Inactive", updated: a.now - 86400 * 40 });
+        },
+        hint: (a) => {
+            if (!a.memo.sawCostTags) return "aws ce list-cost-allocation-tags --query 'CostAllocationTags[].[TagKey,Type,Status]' --output text";
+            if (a.mg.costTags.find((t) => t.key === "Team")?.status !== "Active") return "aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=Team,Status=Active";
+            return CE_TEAM;
+        },
+        check: (a, r) => {
+            if (verb(r) === "ce list-cost-allocation-tags") a.memo.sawCostTags = true;
+            const res = r?.extra.results as { Groups: { Keys: string[] }[] }[] | undefined;
+            return !!a.memo.sawCostTags && verb(r) === "ce get-cost-and-usage" && !!(r?.extra.groupBy as string[]).includes("TAG:Team") && !!res?.some((x) => x.Groups.some((g) => g.Keys[0] === "Team$shop"));
+        },
+        learned: "Team$shop and Team$data, plus Team$ (no value) for costs without the tag. Tags apply from the moment you activate them (you can ask for a backfill of up to 12 months). This is how companies do showback and chargeback: each team sees its own share of the bill.",
+        quiz: { question: "To see costs per project on the bill, you…", options: ["Tag resources and activate the tag as a cost allocation tag", "Create one VPC per project", "Use a different Region per project"], answer: 0 },
+        solve: ["aws ce list-cost-allocation-tags --query 'CostAllocationTags[].[TagKey,Type,Status]' --output text", "aws ce update-cost-allocation-tags-status --cost-allocation-tags-status TagKey=Team,Status=Active", CE_TEAM],
+    },
+    {
+        id: "regionprices",
+        world: 11,
+        icon: "🧮",
+        title: "Prices differ by Region",
+        story: "Should the new batch servers run in Tokyo or in N. Virginia? Prices are different in every Region. The AWS Price List API returns every price as data (the AWS Pricing Calculator uses the same prices). Its endpoint is only in a few Regions, so add --region us-east-1.",
+        goal: "Get the On-Demand Linux price of t3.micro in ap-northeast-1 and in us-east-1.",
+        hint: (a) => {
+            const got = (a.memo.prices as Record<string, number> | undefined) ?? {};
+            return priceCmd(got[TOKYO] === undefined ? TOKYO : "us-east-1");
+        },
+        check: (a, r) => {
+            if (verb(r) === "pricing get-products") for (const p of (r?.extra.products as { type: string; region: string; usd: number }[] | undefined) ?? []) if (p.type === "t3.micro") a.memo.prices = { ...(a.memo.prices ?? {}), [p.region]: p.usd };
+            const got = (a.memo.prices as Record<string, number> | undefined) ?? {};
+            return got[TOKYO] !== undefined && got["us-east-1"] !== undefined;
+        },
+        learned: "$0.0136 an hour in Tokyo and $0.0104 in N. Virginia: Tokyo is about 30% more. Choose a Region for compliance, latency and the services you need first, then price. To estimate a whole architecture, use the AWS Pricing Calculator (calculator.aws): it's free and doesn't need an account.",
+        quiz: { question: "Which tool estimates the monthly cost of an architecture before you build it?", options: ["AWS Pricing Calculator", "AWS Cost Explorer", "AWS Budgets"], answer: 0 },
+        solve: [priceCmd(TOKYO), priceCmd("us-east-1")],
+    },
+    {
+        id: "support",
+        world: 11,
+        icon: "🛟",
+        title: "Support plans and Trusted Advisor",
+        story: "AWS Trusted Advisor checks your account against best practices for cost, performance, security, fault tolerance, service limits and operational excellence. The core checks are free in the console, but all checks and the Support API need the Business support plan or higher. Try the API, upgrade the plan in the console (Account tab), and look at the Low Utilization Amazon EC2 Instances check.",
+        goal: "Try the Trusted Advisor API on the Basic plan, change the support plan to Business, list the checks, and get the result of check Qch7DwouX1.",
+        hint: (a) => {
+            if (!a.memo.sawSubRequired && a.mg.support === "Basic") return TA_CHECKS;
+            if (a.mg.support === "Basic") return "Account tab → 🛟 Support plan → Change to Business (support plans are changed in the console, not with the CLI)";
+            if (!a.memo.sawChecks) return TA_CHECKS;
+            return TA_RESULT;
+        },
+        check: (a, r) => {
+            if (r?.extra?.error === "SubscriptionRequiredException") a.memo.sawSubRequired = true;
+            if (verb(r) === "support describe-trusted-advisor-checks" && r?.ok) a.memo.sawChecks = true;
+            return !!a.memo.sawSubRequired && !!a.memo.sawChecks && verb(r) === "support describe-trusted-advisor-check-result" && r?.extra.check === "Qch7DwouX1";
+        },
+        learned: "Business gives you 24/7 phone, chat and email with Cloud Support Engineers, a response within 1 hour when production is down, every Trusted Advisor check and the API. It costs the greater of $100 a month or a share of your AWS bill. Enterprise On-Ramp adds a pool of Technical Account Managers (TAMs), Enterprise a designated TAM. Basic (free) has account and billing help, documentation, AWS re:Post and the core checks.",
+        quiz: { question: "What is the cheapest support plan with 24/7 phone access to engineers?", options: ["Business", "Developer", "Basic"], answer: 0 },
+        solve: [TA_CHECKS, (a) => void a.consoleSetSupportPlan("Business"), TA_CHECKS, TA_RESULT],
+    },
+    {
+        id: "billround",
+        world: 11,
+        icon: "🧾",
+        title: "Billing & pricing, exam style",
+        story: "Answer 12 questions on pricing, the Free Tier and the billing tools; you need 8 right.",
+        goal: "Pass the round: 8 of 12 right.",
+        hint: "Free Tier: always free, 12 months free, trials. Pricing Calculator estimates; Cost Explorer analyzes; Budgets alerts; Cost and Usage Report has every line item; Cost Anomaly Detection spots spikes; Compute Optimizer right-sizes; Organizations consolidates bills; Marketplace sells third-party software.",
+        round: { title: "Billing & pricing", pass: 8, ids: ["bl-freetier", "bl-calculator", "bl-consolidated", "bl-volume", "bl-cur", "bl-anomaly", "bl-budgets", "bl-ce", "bl-tags", "bl-optimizer", "bl-marketplace", "bl-conductor"] },
+        check: roundDone("billround", 8),
+        learned: "Know which tool answers which question: estimate (Pricing Calculator), analyze (Cost Explorer), alert (Budgets, Cost Anomaly Detection), detail (Cost and Usage Report), save (Savings Plans, Reserved Instances, Spot, Compute Optimizer).",
+        quiz: { question: "Which tool gives the most detailed, line-by-line billing data?", options: ["AWS Cost and Usage Report", "AWS Budgets", "The AWS Pricing Calculator"], answer: 0 },
+        solve: [roundSolve("billround")],
+    },
+    {
+        id: "supportround",
+        world: 11,
+        icon: "🤝",
+        title: "Support, exam style",
+        story: "The last round: 10 questions on support plans and where to get help; you need 7 right. Then you've covered every domain of the exam.",
+        goal: "Pass the round: 7 of 10 right.",
+        hint: "Basic: free, billing help, re:Post, Health Dashboard, core checks. Developer: business-hours email. Business: 24/7, < 1 h production down, all checks. Enterprise On-Ramp: pool of TAMs, < 30 min. Enterprise: designated TAM, Concierge, < 15 min. Abuse: AWS Trust & Safety. Partners: AWS Partner Network.",
+        round: { title: "Support", pass: 7, ids: ["su-basic", "su-developer", "su-business", "su-tam", "su-concierge", "su-response", "su-health", "su-repost", "su-trust", "su-partner"] },
+        check: roundDone("supportround", 7),
+        learned: "That's the whole course: cloud concepts, security, the technology and the billing. The next step is a practice exam with 65 questions weighted like the real one.",
+        quiz: { question: "Who should you contact to report that an AWS resource is used for spam?", options: ["AWS Trust & Safety", "AWS Concierge Support", "AWS Marketplace"], answer: 0 },
+        solve: [roundSolve("supportround")],
     },
 ];
 

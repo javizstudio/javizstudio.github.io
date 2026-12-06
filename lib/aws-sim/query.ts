@@ -105,7 +105,8 @@ export function toText(v: any): string[] {
     if (Array.isArray(v)) {
         if (v.every((x) => x === null || typeof x !== "object")) return [v.map((x) => (x === null ? "None" : String(x))).join("\t")];
         // A row of a multiselect: scalars and short lists side by side
-        if (v.every((x) => x === null || typeof x !== "object" || (Array.isArray(x) && x.every((y) => typeof y !== "object")))) return [v.map((x) => (x === null ? "None" : Array.isArray(x) ? x.join("\t") : String(x))).join("\t")];
+        // (a list made only of lists is several rows, one per line)
+        if (v.some((x) => x === null || typeof x !== "object") && v.every((x) => x === null || typeof x !== "object" || (Array.isArray(x) && x.every((y) => typeof y !== "object")))) return [v.map((x) => (x === null ? "None" : Array.isArray(x) ? x.join("\t") : String(x))).join("\t")];
         return v.flatMap((x) => toText(x));
     }
     const scalars = Object.values(v).filter((x) => x === null || typeof x !== "object");

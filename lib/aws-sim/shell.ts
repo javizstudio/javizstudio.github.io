@@ -4,6 +4,7 @@ import { tokenize } from "@/lib/k8s-sim";
 import { awsCli, CLI_VERSION, type Line, type Out } from "./cli";
 import type { AwsAccount } from "./account";
 import { curlUrl } from "./compute";
+import { cfCurl } from "./mg-arch";
 
 export type ExecResult = Out & { raw: string; tool: string; args: string[]; clear?: boolean };
 
@@ -34,6 +35,12 @@ export const HELP: Line[] = [
     out("             aws events put-rule|put-targets|list-rules"),
     out("  Analytics: aws glue get-tables   aws athena start-query-execution|get-query-results"),
     out("  AI:        aws comprehend detect-sentiment|detect-entities   aws translate translate-text"),
+    out("  Monitor:   aws cloudwatch get-metric-statistics|put-metric-alarm|describe-alarms|describe-alarm-history   aws logs tail /aws/lambda/hello"),
+    out("  IaC/Ops:   aws cloudformation deploy --template-file audit.yaml --stack-name audit   aws ssm send-command|list-command-invocations"),
+    out("  Govern:    aws organizations create-organization|create-account|create-organizational-unit|create-policy|attach-policy"),
+    out("  Architect: aws cloudfront create-distribution   curl -I https://dxxxx.cloudfront.net   aws backup …   aws wellarchitected …"),
+    out("  Billing:   aws ce get-cost-and-usage   aws budgets create-budget   aws pricing get-products --region us-east-1"),
+    out("             aws support describe-trusted-advisor-checks --language en --region us-east-1 (Business support plan or higher)"),
     out("  Output:    --output json|text|table   --query 'Regions[].RegionName'   --profile NAME   --region NAME"),
     out("  Laptop:    ls   cat <file>   echo $AWS_PROFILE   env   clear   help        (files are in the Files tab)"),
 ];
@@ -141,8 +148,11 @@ export class AwsShell {
             case "curl": {
                 const url = rest.find((x) => !x.startsWith("-"));
                 if (!url) return mk({ ok: false, lines: [err("curl: try 'curl --help' for more information")] });
-                const r = curlUrl(a, url);
-                return mk({ ok: r.ok, lines: r.lines.map((l) => (r.ok || r.status ? out(l) : err(l))), extra: { http: { status: r.status ?? 0, served: r.served, host: r.host } } });
+                const r: ReturnType<typeof curlUrl> & { headers?: string[]; cache?: string } = cfCurl(a, url) ?? curlUrl(a, url);
+                // -I prints only the response headers, -i prints them before the body
+                const head = r.headers ?? (r.status ? [`HTTP/1.1 ${r.status} ${r.status === 200 ? "OK" : "Service Temporarily Unavailable"}`, "content-type: text/html"] : []);
+                const body = rest.includes("-I") || rest.includes("--head") ? head : rest.includes("-i") ? [...head, "", ...r.lines] : r.lines;
+                return mk({ ok: r.ok, lines: (r.status ? body : r.lines).map((l) => (r.ok || r.status ? out(l) : err(l))), extra: { http: { status: r.status ?? 0, served: r.served, host: r.host, cache: r.cache } } });
             }
             case "hey": {
                 // hey -z 3m -c 50 http://… : a load generator. Here it runs in the background.
@@ -150,8 +160,11 @@ export class AwsShell {
                 const z = rest[rest.indexOf("-z") + 1] ?? "2m";
                 const secs = /^(\d+)m$/.test(z) ? Number(z.slice(0, -1)) * 60 : /^(\d+)s?$/.test(z) ? Number(z.replace("s", "")) : 120;
                 if (!url) return mk({ ok: false, lines: [err("Usage: hey [options...] <url>"), info("e.g. hey -z 3m -c 50 http://my-alb-123.ap-northeast-1.elb.amazonaws.com/")] });
-                a.net.load = { rps: 800, until: a.now + secs, url };
-                return mk({ lines: [info(`Sending about 800 requests/second to ${url} for ${z} (in a real terminal hey blocks and prints a summary at the end; here it runs in the background).`)], extra: { load: { url, secs } } });
+                // -c is the number of workers sending at once: about 16 requests/second each
+                const workers = Number(rest[rest.indexOf("-c") + 1]) || 50;
+                const rps = Math.min(8000, workers * 16);
+                a.net.load = { rps, until: a.now + secs, url };
+                return mk({ lines: [info(`Sending about ${rps} requests/second to ${url} for ${z} (in a real terminal hey blocks and prints a summary at the end; here it runs in the background).`)], extra: { load: { url, secs } } });
             }
             case "zip": {
                 const [zipName, ...inputs] = rest.filter((x) => !x.startsWith("-"));

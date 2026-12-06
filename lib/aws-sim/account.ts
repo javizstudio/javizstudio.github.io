@@ -5,6 +5,7 @@ import { ACCOUNT_ID, REGIONS, isoTime } from "./data";
 import { newNet, type NetState } from "./ec2";
 import { tickNet } from "./compute";
 import { newSvc, tickSvc, type SvcState } from "./services";
+import { newMg, tickMg, type MgState, type SupportPlan } from "./mg-state";
 import { AWS_MANAGED, arnOf, evaluate, type Decision, type Identity, type ManagedPolicy, type PolicyDoc } from "./iam";
 
 export type AccessKey = { id: string; secret: string; owner: Identity; status: "Active" | "Inactive"; created: number; lastUsed?: number };
@@ -74,6 +75,10 @@ export class AwsAccount {
     cost = 0;
     /** Storage, databases, messaging, analytics */
     svc: SvcState = newSvc();
+    /** This month's charges by "service|region", for Cost Explorer */
+    costBy: Record<string, number> = {};
+    /** Monitoring, governance, architecture, billing and support */
+    mg: MgState = newMg();
 
     constructor(opts: { seed?: number } = {}) {
         let a = (opts.seed ?? Math.floor(Math.random() * 1e9)) >>> 0;
@@ -112,7 +117,14 @@ export class AwsAccount {
         }
         tickNet(this);
         tickSvc(this);
+        tickMg(this);
         this.touch();
+    }
+    /** Add to the bill (and to Cost Explorer's view of it) */
+    charge(service: string, region: string, usd: number) {
+        this.cost += usd;
+        const k = `${service}|${region}`;
+        this.costBy[k] = (this.costBy[k] ?? 0) + usd;
     }
     hex(n: number, chars = "0123456789abcdef") {
         return Array.from({ length: n }, () => chars[Math.floor(this.rng() * chars.length)]).join("");
@@ -225,6 +237,14 @@ export class AwsAccount {
         if (this.mfaActive({ kind: "root" })) return;
         this.mfa.push({ serial: `arn:aws:iam::${ACCOUNT_ID}:mfa/root-account-mfa-device`, owner: { kind: "root" }, enabled: true, created: this.now });
         this.record({ name: "EnableMFADevice", source: "iam.amazonaws.com", region: "us-east-1", identity: { kind: "root" }, readOnly: false, resources: [{ type: "AWS::IAM::MFADevice", name: "root-account-mfa-device" }], ip: "AWS Internal" });
+        this.touch();
+    }
+
+    /** The console's Support Center: change the support plan (there's no API for this) */
+    consoleSetSupportPlan(plan: SupportPlan) {
+        if (this.mg.support === plan) return;
+        this.mg.support = plan;
+        this.record({ name: "UpdateSupportPlan", source: "supportplans.amazonaws.com", region: "us-east-1", identity: { kind: "root" }, readOnly: false, resources: [], ip: "AWS Internal" });
         this.touch();
     }
 

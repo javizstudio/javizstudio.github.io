@@ -681,6 +681,7 @@ export function lambda(c: Ctx, op: string): R {
             const [mod, handler] = fn.handler.split(".");
             const code = fn.code[`${mod}.py`] ?? fn.code[`${mod}.mjs`] ?? fn.code[`${mod}.js`];
             fn.invocations++;
+            a.memo[`lastInvoke:${fn.name}`] = a.now;
             let payload: unknown;
             let fnError: string | undefined;
             if (code === undefined) {
