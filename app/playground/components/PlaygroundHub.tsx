@@ -22,6 +22,14 @@ const activities = [
         edge: "oklch(0.72 0.14 30)",
     },
     {
+        href: "/playground/piano-notes",
+        icon: "🎹",
+        title: "Piano Notes",
+        description: "Learn to read notes and find them on the keyboard, then play simple songs along in time. Lessons teach the basic techniques.",
+        tag: "Music",
+        edge: "oklch(0.74 0.12 300)",
+    },
+    {
         href: "/playground/eks-captain",
         icon: "☸️",
         title: "EKS Captain",
