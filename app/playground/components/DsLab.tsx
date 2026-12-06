@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { KIND_NAMES, Lab, opsOf } from "../ds-lab/engine";
 import { BIG_O, SANDBOX, WORLDS, missions, rankFor, worldStart } from "../ds-lab/missions";
@@ -181,7 +182,11 @@ export default function DsLab() {
                 stars={stars + quizStars}
                 maxStars={maxStars}
                 extra={
-                    sandbox ? (
+                    <>
+                    <Link href="/playground/ds-python" className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent" title="Write the structures yourself, in Python">
+                        🐍 Code it in Python
+                    </Link>
+                    {sandbox ? (
                         <button type="button" onClick={() => load(step)} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
                             ↩ Back to missions
                         </button>
@@ -189,7 +194,8 @@ export default function DsLab() {
                         <button type="button" onClick={openSandbox} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent" title="Play with every structure, with no goals">
                             🧪 Sandbox
                         </button>
-                    )
+                    )}
+                    </>
                 }
             />
 

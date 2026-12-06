@@ -12,6 +12,7 @@
     "test:k8s": "tsx lib/k8s-sim/engine.test.ts && tsx app/playground/eks-captain/missions.test.ts && tsx app/playground/eks-captain/incidents.test.ts && tsx app/playground/docker-captain/missions.test.ts && tsx app/playground/docker-captain/incidents.test.ts && tsx app/playground/aws-captain/missions.test.ts",
     "test:python": "tsx app/playground/python-captain/missions.test.ts",
     "test:tailwind": "tsx app/playground/tailwind-captain/missions.test.ts",
+    "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",
     "test:ielts": "tsx app/playground/ielts/ielts.test.ts",
     "test:math": "tsx app/playground/math-p1/generators.test.ts",
