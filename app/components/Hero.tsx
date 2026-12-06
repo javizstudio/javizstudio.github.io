@@ -1,38 +1,73 @@
+import Link from "next/link";
+
+const features = [
+    { icon: "🎬", label: "Watch code come alive", bg: "bg-sky/30" },
+    { icon: "🧪", label: "Experiment and tinker", bg: "bg-mint/30" },
+    { icon: "🏆", label: "Level up and earn stars", bg: "bg-sunny/40" },
+];
+
+// Decorative floating shapes (hidden from screen readers)
+const bubbles = [
+    { emoji: "⭐", cls: "top-[12%] left-[8%] text-4xl", delay: "0s" },
+    { emoji: "🧩", cls: "top-[22%] right-[10%] text-5xl", delay: "1s" },
+    { emoji: "💡", cls: "bottom-[18%] left-[12%] text-4xl", delay: "2s" },
+    { emoji: "🔮", cls: "bottom-[14%] right-[14%] text-4xl", delay: "0.5s" },
+];
+
 export default function Hero() {
     return (
-        <section className="pt-32 pb-20 px-4 sm:px-6">
-            <div className="max-w-4xl mx-auto text-center">
-                {/* Eyebrow / tag */}
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-sm font-medium mb-6">
-                    <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                    Now with interactive visualisations
+        <section className="relative flex-1 flex flex-col items-center justify-center overflow-hidden px-4 sm:px-6 py-16">
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+                {bubbles.map((b) => (
+                    <span
+                        key={b.emoji}
+                        className={`absolute animate-bob opacity-80 ${b.cls}`}
+                        style={{ animationDelay: b.delay }}
+                    >
+                        {b.emoji}
+                    </span>
+                ))}
+            </div>
+
+            <div className="relative max-w-3xl mx-auto text-center">
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-sunny text-[oklch(0.27_0.06_285)] text-sm font-bold mb-6 shadow-sm">
+                    <span aria-hidden="true">✨</span>
+                    Made for curious kids
                 </div>
 
-                {/* Main headline */}
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-gray-900 tracking-tight mb-6">
-                    Learn algorithms through{" "}
-                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-purple-600">
-                        visual storytelling
+                <h1 className="text-5xl sm:text-6xl lg:text-7xl font-bold mb-6 leading-tight">
+                    <span aria-hidden="true" className="animate-float inline-block mr-2">🚀</span>
+                    Let&apos;s play with{" "}
+                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary via-grape to-coral">
+                        code!
                     </span>
                 </h1>
 
-                {/* Subtitle */}
-                <p className="text-lg sm:text-xl text-gray-600 max-w-2xl mx-auto mb-10 leading-relaxed">
-                    Interactive tutorials that show you how sorting, searching, and graph
-                    algorithms work — step by step, with code and visualisations side by side.
+                <p className="text-xl text-muted-foreground max-w-xl mx-auto mb-10">
+                    Watch sorting and searching turn into fun animations. Press play,
+                    poke around, and see what happens!
                 </p>
 
-                {/* CTA button */}
-                <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                    <a
-                        href="/blog"
-                        className="px-8 py-3 bg-gray-900 text-white rounded-full font-medium hover:bg-gray-700 transition-colors shadow-lg shadow-gray-900/20"
-                    > Start Reading </a>
-                    <a
-                        href="/algorithms"
-                        className="px-8 py-3 border-gray-300 border text-gray-700 rounded-full font-medium hover:border-gray-400 hover:bg-gray-50 transition-colors"
-                    > Try the visualizer </a>
+                <div className="flex flex-col sm:flex-row gap-5 justify-center mb-14">
+                    <Link href="/playground" className="btn-chunky btn-chunky-primary">
+                        <span aria-hidden="true">🎮</span> Start Playing
+                    </Link>
+                    <Link href="/algorithms" className="btn-chunky btn-chunky-sunny">
+                        <span aria-hidden="true">🧩</span> Explore Puzzles
+                    </Link>
                 </div>
+
+                <ul className="flex flex-wrap justify-center gap-4">
+                    {features.map((f) => (
+                        <li
+                            key={f.label}
+                            className={`flex items-center gap-2 rounded-full px-5 py-2.5 text-base font-semibold ${f.bg}`}
+                        >
+                            <span aria-hidden="true" className="text-2xl">{f.icon}</span>
+                            {f.label}
+                        </li>
+                    ))}
+                </ul>
             </div>
         </section>
     );

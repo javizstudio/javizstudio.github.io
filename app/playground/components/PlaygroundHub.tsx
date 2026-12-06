@@ -1,0 +1,122 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { Search } from "lucide-react";
+
+const activities = [
+    {
+        href: "/playground/typing-shark",
+        icon: "🦈",
+        title: "Typing Shark",
+        description: "Type fast to catch words before the shark escapes!",
+        tag: "Typing",
+        edge: "oklch(0.78 0.12 235)",
+    },
+    {
+        href: "/playground/chinese-flashcards",
+        icon: "🀄",
+        title: "Chinese Flash Cards",
+        description: "Learn every HSK 1 & HSK 2 word, topic by topic!",
+        tag: "Language",
+        edge: "oklch(0.72 0.14 30)",
+    },
+    {
+        href: "/playground/eks-captain",
+        icon: "☸️",
+        title: "EKS Captain",
+        description: "Zero to hero on a simulated EKS cluster: kubectl, YAML, Ingress, Helm, RBAC and Karpenter.",
+        tag: "Cloud",
+        edge: "oklch(0.8 0.1 175)",
+    },
+    {
+        href: "/playground/python-captain",
+        icon: "🐍",
+        title: "Python Captain",
+        description: "Learn Python by writing real code: variables, loops, functions, dicts and classes, checked by hidden tests.",
+        tag: "Coding",
+        edge: "oklch(0.8 0.13 105)",
+    },
+    {
+        href: "/playground/docker-captain",
+        icon: "🐳",
+        title: "Docker Captain",
+        description: "Learn Docker on a simulated laptop: containers, images, Dockerfiles, volumes and more.",
+        tag: "Cloud",
+        edge: "oklch(0.7 0.13 250)",
+    },
+    {
+        href: "/playground/aws-captain",
+        icon: "☁",
+        title: "AWS Captain",
+        description: "Get ready for the AWS Cloud Practitioner exam in a simulated AWS account: Regions, IAM, security services and more.",
+        tag: "Cloud",
+        edge: "oklch(0.78 0.15 65)",
+    },
+];
+
+export default function PlaygroundHub() {
+    const [query, setQuery] = useState("");
+    const filtered = activities.filter(
+        (a) =>
+            a.title.toLowerCase().includes(query.toLowerCase()) ||
+            a.description.toLowerCase().includes(query.toLowerCase()) ||
+            a.tag.toLowerCase().includes(query.toLowerCase())
+    );
+
+    return (
+        <div className="flex-1 px-4 sm:px-6 py-12">
+            <div className="max-w-4xl mx-auto">
+                <div className="mb-8">
+                    <h1 className="text-4xl sm:text-5xl font-bold mb-2">
+                        <span aria-hidden="true">🎮</span> Playground
+                    </h1>
+                    <p className="text-lg text-muted-foreground">
+                        Pick a game and have fun while you learn!
+                    </p>
+                </div>
+
+                <div className="relative max-w-md mb-10">
+                    <Search aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 size-5 text-muted-foreground" />
+                    <label htmlFor="activity-search" className="sr-only">Search activities</label>
+                    <input
+                        id="activity-search"
+                        type="search"
+                        placeholder="Search games..."
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        className="w-full h-12 pl-12 pr-5 rounded-full border-2 bg-card text-base outline-none focus:border-primary transition-colors"
+                    />
+                </div>
+
+                {filtered.length === 0 ? (
+                    <p className="text-lg text-muted-foreground">
+                        🔍 Nothing found. Try a different word!
+                    </p>
+                ) : (
+                    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                        {filtered.map((a) => (
+                            <Link
+                                key={a.href}
+                                href={a.href}
+                                className="card-pop group p-6 block"
+                                style={{ "--card-edge": a.edge } as React.CSSProperties}
+                            >
+                                <span aria-hidden="true" className="text-6xl block mb-3 group-hover:animate-wiggle">{a.icon}</span>
+                                <h2 className="text-2xl font-bold group-hover:text-primary transition-colors">
+                                    {a.title}
+                                </h2>
+                                <p className="mt-1 text-base text-muted-foreground">
+                                    {a.description}
+                                </p>
+                                <span className="mt-4 inline-block text-sm font-bold bg-sky/40 rounded-full px-3 py-1">
+                                    {a.tag}
+                                </span>
+                            </Link>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}

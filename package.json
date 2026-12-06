@@ -8,14 +8,19 @@
     "start": "next start",
     "lint": "eslint",
     "predeploy": "npm run build",
-    "deploy": "touch out/.nojekyll && gh-pages -d out -b gh-pages"
+    "deploy": "touch out/.nojekyll && gh-pages -d out -b gh-pages",
+    "test:k8s": "tsx lib/k8s-sim/engine.test.ts && tsx app/playground/eks-captain/missions.test.ts && tsx app/playground/eks-captain/incidents.test.ts && tsx app/playground/docker-captain/missions.test.ts && tsx app/playground/docker-captain/incidents.test.ts && tsx app/playground/aws-captain/missions.test.ts",
+    "test:python": "tsx app/playground/python-captain/missions.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cn": "^0.5.2",
+    "hanzi-writer": "3.7.3",
     "lucide-react": "^1.27.0",
     "next": "16.2.11",
+    "next-themes": "^0.4.6",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "shadcn": "^4.16.0",
@@ -31,6 +36,7 @@
     "eslint-config-next": "16.2.11",
     "gh-pages": "^6.3.0",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
