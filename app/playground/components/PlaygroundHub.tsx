@@ -38,6 +38,14 @@ const activities = [
         edge: "oklch(0.8 0.13 105)",
     },
     {
+        href: "/playground/tailwind-captain",
+        icon: "🌬",
+        title: "Tailwind Captain",
+        description: "Learn Tailwind CSS by styling real pages: spacing, flexbox, grid, hover states, responsive layouts and themes.",
+        tag: "Coding",
+        edge: "oklch(0.78 0.12 215)",
+    },
+    {
         href: "/playground/docker-captain",
         icon: "🐳",
         title: "Docker Captain",
