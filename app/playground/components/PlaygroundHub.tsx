@@ -22,6 +22,14 @@ const activities = [
         edge: "oklch(0.72 0.14 30)",
     },
     {
+        href: "/playground/ds-python",
+        icon: "🐍",
+        title: "Data Structures in Python",
+        description: "Write a Stack, a linked list, a hash table, a search tree, a heap and graph searches in real Python. Hidden tests check your code, and how fast it is.",
+        tag: "Coding",
+        edge: "oklch(0.8 0.12 130)",
+    },
+    {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",
