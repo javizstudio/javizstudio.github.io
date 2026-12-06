@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>clj-three-demo</title>
+    <style>html,body{margin:0;overflow:hidden;background:#111}</style>
+    <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/examples/jsm/": "./node_modules/three/examples/jsm/",
+        "mp4-muxer": "./node_modules/mp4-muxer/build/mp4-muxer.mjs",
+        "polygon-clipping": "./node_modules/polygon-clipping/dist/polygon-clipping.esm.js",
+        "splaytree": "./node_modules/splaytree/dist/splaytree.js",
+        "robust-predicates": "./node_modules/robust-predicates/index.js",
+        "node:module": "./stubs/node-module.js"
+      }
+    }
+    </script>
+    <script>
+      // MathJax for tex.ts (see the comment at the top of src/clanim/tex.ts): configured before the bundle loads
+      window.MathJax = {
+        startup: { typeset: false },
+        svg: { fontCache: "none" },
+      };
+    </script>
+    <script src="./node_modules/mathjax-full/es5/tex-svg.js"></script>
+  </head>
+  <body>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // A built copy of the tsanim engine (npm run sync:tsanim): not our source.
+    "public/tsanim/**",
   ]),
 ]);
 

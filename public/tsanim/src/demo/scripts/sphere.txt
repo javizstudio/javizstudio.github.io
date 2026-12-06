@@ -1,0 +1,11 @@
+# 3D is not in the script language: a JavaScript block does that part.
+title "A sphere"
+say "Scripts can drop into JavaScript for anything else, like 3D."
+
+```js
+setCamera({ phi: deg(70), theta: deg(-45), projection: "persp" });
+play({ runTime: 2 }, create("s", sphere({ radius: 2, color: "blue" })));
+play({ runTime: 3 }, orbitCamera(deg(90)));
+```
+
+hide title

@@ -22,6 +22,22 @@ const activities = [
         edge: "oklch(0.72 0.14 30)",
     },
     {
+        href: "/playground/tsanim-captain",
+        icon: "🎬",
+        title: "Tsanim Captain",
+        description: "Learn the tsanim animation engine by writing real scenes: shapes, transforms, text, maths, trackers and 3D.",
+        tag: "Coding",
+        edge: "oklch(0.76 0.13 340)",
+    },
+    {
+        href: "/playground/tsanim-playground",
+        icon: "🧪",
+        title: "Tsanim Playground",
+        description: "Write tsanim code and watch it animate: a Manim-style engine in your browser, with examples and video export.",
+        tag: "Coding",
+        edge: "oklch(0.74 0.12 20)",
+    },
+    {
         href: "/playground/piano-notes",
         icon: "🎹",
         title: "Piano Notes",

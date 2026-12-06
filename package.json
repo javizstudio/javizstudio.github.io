@@ -12,6 +12,8 @@
     "test:k8s": "tsx lib/k8s-sim/engine.test.ts && tsx app/playground/eks-captain/missions.test.ts && tsx app/playground/eks-captain/incidents.test.ts && tsx app/playground/docker-captain/missions.test.ts && tsx app/playground/docker-captain/incidents.test.ts && tsx app/playground/aws-captain/missions.test.ts",
     "test:python": "tsx app/playground/python-captain/missions.test.ts",
     "test:tailwind": "tsx app/playground/tailwind-captain/missions.test.ts",
+    "test:tsanim": "tsx app/playground/tsanim-captain/missions.test.ts",
+    "sync:tsanim": "node scripts/sync-tsanim.mjs",
     "test:piano": "tsx app/playground/piano-notes/notes.test.ts && tsx app/playground/piano-notes/songs.test.ts"
   },
   "dependencies": {
