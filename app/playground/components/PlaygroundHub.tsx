@@ -30,6 +30,14 @@ const activities = [
         edge: "oklch(0.8 0.1 175)",
     },
     {
+        href: "/playground/python-captain",
+        icon: "🐍",
+        title: "Python Captain",
+        description: "Learn Python by writing real code: variables, loops, functions, dicts and classes, checked by hidden tests.",
+        tag: "Coding",
+        edge: "oklch(0.8 0.13 105)",
+    },
+    {
         href: "/playground/docker-captain",
         icon: "🐳",
         title: "Docker Captain",
