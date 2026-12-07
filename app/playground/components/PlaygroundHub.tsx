@@ -110,6 +110,14 @@ const activities = [
         edge: "oklch(0.72 0.12 210)",
     },
     {
+        href: "/playground/quant-arena",
+        icon: "📈",
+        title: "Quant Arena",
+        description: "Probability, statistics and game theory for quant trading interviews: expected value, Bayes, distributions, Kelly betting, Nash equilibria, and a market-making game. Simulate any answer.",
+        tag: "Coding",
+        edge: "oklch(0.72 0.14 160)",
+    },
+    {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",
