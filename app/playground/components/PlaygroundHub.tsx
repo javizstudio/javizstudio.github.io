@@ -22,6 +22,14 @@ const activities = [
         edge: "oklch(0.72 0.14 30)",
     },
     {
+        href: "/playground/chinese-words",
+        icon: "🏮",
+        title: "Chinese Top Words",
+        description: "Learn the 30, 100, 300 and then 1000 most common Chinese words, 10 at a time. Flip cards, quizzes and listening, with spaced review so words stick.",
+        tags: ["Language", "Path"],
+        edge: "oklch(0.68 0.19 25)",
+    },
+    {
         href: "/playground/ds-python",
         icon: "🐍",
         title: "Data Structures in Python",

@@ -33,6 +33,7 @@
     "test:algebra": "tsx app/playground/algebra-quest/algebra.test.ts",
     "test:tricks": "tsx app/playground/math-tricks/tricks.test.ts",
     "test:rubik": "tsx app/playground/rubik-cube/cube.test.ts",
+    "test:chinese": "tsx app/playground/chinese-words/words.test.ts",
     "test:theme": "tsx lib/theme.test.ts",
     "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",

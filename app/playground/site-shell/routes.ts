@@ -9,6 +9,7 @@ export const ROUTES: Route[] = [
     { path: "/playground", icon: "🎮", title: "Playground", tag: "Games", description: "All the learning games and labs." },
     { path: "/playground/typing-shark", icon: "🦈", title: "Typing Shark", tag: "Typing", description: "Type fast to catch words before the shark escapes!" },
     { path: "/playground/chinese-flashcards", icon: "🀄", title: "Chinese Flash Cards", tag: "Language", description: "Learn every HSK 1 & HSK 2 word, topic by topic!" },
+    { path: "/playground/chinese-words", icon: "🏮", title: "Chinese Top Words", tag: "Language", description: "The 30, 100, 300 and 1000 most common Chinese words." },
     { path: "/playground/ds-python", icon: "🐍", title: "Data Structures in Python", tag: "Coding", description: "Write a Stack, a linked list, a hash table, a search tree, a heap and graph searches in…" },
     { path: "/playground/redis-lab", icon: "🧰", title: "Redis Lab", tag: "Coding", description: "Type real Redis commands against a simulator: strings, lists, hashes, sets, sorted sets,…" },
     { path: "/playground/kafka-lab", icon: "📨", title: "Kafka Lab", tag: "Coding", description: "Run a tiny Kafka cluster: topics, partitions, key hashing, consumer groups, offsets, lag…" },

@@ -37,8 +37,10 @@ const HOW: Record<Ask["kind"], string> = {
     idle: "Point with one finger and pinch 🤏 to press a button.",
 };
 
-/** Lets children answer with their hands in front of the camera. The game says what kind of answer it wants (`ask`). */
-export default function HandControl({ ask, onAction }: { ask: Ask; onAction: (a: Action) => void }) {
+/** Lets children answer with their hands in front of the camera. The game says what kind of answer it wants (`ask`).
+ *  A game can explain its own point-and-pinch use (`idleHow`), name the button (`startLabel`), and hear when the
+ *  camera turns on or off (`onActive`), e.g. to leave room so the panel does not cover the game. */
+export default function HandControl({ ask, onAction, idleHow, startLabel = "✋ Answer with my hands", onActive }: { ask: Ask; onAction: (a: Action) => void; idleHow?: string; startLabel?: string; onActive?: (on: boolean) => void }) {
     const [status, setStatus] = useState<Status>("off");
     const [error, setError] = useState("");
     const [seen, setSeen] = useState<Gesture>({ kind: "none" });
@@ -50,9 +52,9 @@ export default function HandControl({ ask, onAction }: { ask: Ask; onAction: (a:
     const stream = useRef<MediaStream | null>(null);
     const frame = useRef(0);
     const steady = useRef(new Steady());
-    const latest = useRef({ ask, onAction });
+    const latest = useRef({ ask, onAction, onActive });
     useEffect(() => {
-        latest.current = { ask, onAction };
+        latest.current = { ask, onAction, onActive };
     });
 
     function stop() {
@@ -66,6 +68,7 @@ export default function HandControl({ ask, onAction }: { ask: Ask; onAction: (a:
         setSeen({ kind: "none" });
         setProgress(0);
         setStatus("off");
+        latest.current.onActive?.(false);
     }
     useEffect(() => () => stop(), []);
 
@@ -115,6 +118,7 @@ export default function HandControl({ ask, onAction }: { ask: Ask; onAction: (a:
         setError("");
         setMessage("");
         setStatus("loading");
+        latest.current.onActive?.(true);
         try {
             if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser cannot use a camera.");
             const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
@@ -153,14 +157,14 @@ export default function HandControl({ ask, onAction }: { ask: Ask; onAction: (a:
                         </svg>
                         <div className="min-w-0">
                             <p className="font-bold">{seen.kind === "none" ? "Show me your hand" : gestureLabel(seen)}</p>
-                            <p className="text-xs text-muted-foreground">{message || HOW[ask.kind]}</p>
+                            <p className="text-xs text-muted-foreground">{message || (ask.kind === "idle" && idleHow ? idleHow : HOW[ask.kind])}</p>
                         </div>
                     </div>
                 )}
                 {status === "loading" && <p className="text-xs text-muted-foreground">⏳ Starting the hand camera (about 10 MB the first time)…</p>}
                 {status === "error" && <p className="text-xs font-semibold text-[#b91c1c]">{error}</p>}
                 <button type="button" onClick={on || status === "loading" ? stop : start} aria-pressed={on} className="rounded-full border-2 border-border bg-card px-3 py-1 font-semibold hover:bg-accent">
-                    {on || status === "loading" ? "✋ Turn the camera off" : "✋ Answer with my hands"}
+                    {on || status === "loading" ? "✋ Turn the camera off" : startLabel}
                 </button>
                 {!on && status !== "loading" && <p className="text-[11px] leading-snug text-muted-foreground">Uses the camera to see your fingers. The video stays on this device.</p>}
             </aside>

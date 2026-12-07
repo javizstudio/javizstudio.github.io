@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import { GLYPH, PIECE_NAME, colorOf, findMove, inCheck, legalMoves, other, sqName, sqOf, type Move } from "../chess-kingdom/engine";
 import { applyMove, hintMove, startPlay, type Play } from "../chess-kingdom/logic";
 import { WORLDS, missions, rankFor, worldStart } from "../chess-kingdom/missions";
+import type { Action, Ask } from "../hand-control/gestures";
 import { CourseDone, CourseOutline, CourseTopBar, MissionCard, SavedBanner, type Phase } from "./sim";
+import HandControl from "./HandControl";
 
 type Saved = { step: number; stars: number; quizStars: number };
 const SAVE_KEY = "chess-kingdom-progress-v1";
@@ -74,6 +76,7 @@ export default function ChessKingdom() {
     const [saved, setSaved] = useState<Saved | null>(null);
     const [showOutline, setShowOutline] = useState(false);
     const [usedHint, setUsedHint] = useState(false);
+    const [handOn, setHandOn] = useState(false);
 
     const mission = missions[Math.min(step, missions.length - 1)];
     const player = useMemo(() => startPlay(mission).pos.turn, [mission]);
@@ -187,8 +190,19 @@ export default function ChessKingdom() {
     }
 
     const over = phase === "play" && !play.done && legalMoves(play.pos).length === 0;
+
+    // ---------- playing with hands (camera) ----------
+    // On the board: point at a piece and pinch to pick it, then point at a green spot and pinch to move (a pinch taps
+    // whatever is under the finger). In the quiz: hold up 1, 2 or 3 fingers. After it: thumbs up for the next mission.
+    const ask: Ask = phase === "quiz" ? (picked === null ? { kind: "choice", n: mission.quiz.options.length } : { kind: "next" }) : { kind: "idle" };
+    function onHand(a: Action) {
+        if (phase !== "quiz") return;
+        if (a.kind === "choose" && picked === null) answer(a.index);
+        else if (a.kind === "next" && picked !== null) nextMission();
+    }
     return (
-        <div className="flex flex-1 flex-col px-3 py-4 sm:px-5">
+        // room at the bottom on small screens, so the board can scroll clear of the hand panel
+        <div className={`flex flex-1 flex-col px-3 pt-4 sm:px-5 lg:pb-4 ${handOn ? "pb-[20rem]" : "pb-32"}`}>
             <CourseTopBar
                 icon="♞"
                 title="Chess Kingdom"
@@ -278,6 +292,7 @@ export default function ChessKingdom() {
                     <p className="mt-2 text-xs text-muted-foreground">You play {player === "w" ? "White (the light pieces)" : "Black (the dark pieces)"}.</p>
                 </div>
             </div>
+            <HandControl ask={ask} onAction={onHand} startLabel="✋ Play with my hands" onActive={setHandOn} idleHow="Point at your piece and pinch 🤏 to pick it. Then point at a green spot and pinch to move." />
         </div>
     );
 }
