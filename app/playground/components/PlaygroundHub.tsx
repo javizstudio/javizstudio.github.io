@@ -126,6 +126,14 @@ const activities = [
         edge: "oklch(0.7 0.15 40)",
     },
     {
+        href: "/playground/physics",
+        icon: "🧲",
+        title: "Physics Playground",
+        description: "Play with light, springs, throws and rivers: drag and turn mirrors to steer a laser, tune a spring's mass and stiffness, throw into the wind and swim across a drifting river.",
+        tag: "Kids",
+        edge: "oklch(0.72 0.16 150)",
+    },
+    {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",

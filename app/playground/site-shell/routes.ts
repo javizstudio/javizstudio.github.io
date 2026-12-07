@@ -34,4 +34,5 @@ export const ROUTES: Route[] = [
     { path: "/playground/sql-quest", icon: "🗄", title: "SQL Quest", tag: "Coding", description: "Learn SQL from SELECT to window functions and query performance, with real SQLite." },
     { path: "/playground/quant-arena", icon: "📈", title: "Quant Arena", tag: "Coding", description: "Probability, statistics and game theory for quant trading interviews." },
     { path: "/playground/git-lab", icon: "🌳", title: "Git Lab", tag: "Coding", description: "Learn Git with real commands and a live commit graph." },
+    { path: "/playground/physics", icon: "🧲", title: "Physics Playground", tag: "Kids", description: "Mirrors, springs, throws and river drift you can play with." },
 ];
