@@ -42,4 +42,5 @@ export const ROUTES: Route[] = [
     { path: "/playground/algebra-quest", icon: "⚖️", title: "Algebra Quest", tag: "Maths", description: "Balance scales, graphs, inequalities and quadratics." },
     { path: "/playground/math-tricks", icon: "🎩", title: "Math Magic", tag: "Maths", description: "Mental-maths tricks, why they work, and timed drills." },
     { path: "/playground/rubik-cube", icon: "🧊", title: "Cube Coach", tag: "Kids", description: "Learn to solve the 3x3 cube, then get faster." },
+    { path: "/playground/launch-lab", icon: "🚀", title: "Launch Lab", tag: "Cloud", description: "Cloudflare, Supabase and payments: ship, log in, get paid." },
 ];

@@ -270,6 +270,14 @@ const activities = [
         edge: "oklch(0.7 0.13 250)",
     },
     {
+        href: "/playground/launch-lab",
+        icon: "🚀",
+        title: "Launch Lab",
+        description: "Put your game site online and make it earn. Deploy on Cloudflare, log players in with Supabase, and unlock a paid world only after a verified payment webhook.",
+        tags: ["Programming", "Cloud", "Path"],
+        edge: "oklch(0.72 0.17 55)",
+    },
+    {
         href: "/playground/aws-captain",
         icon: "☁",
         title: "AWS Captain",
