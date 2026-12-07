@@ -15,6 +15,7 @@ export function CourseTopBar({
     onPickWorld,
     onOutline,
     extra,
+    terminalLab,
     rank,
     stars,
     maxStars,
@@ -29,6 +30,8 @@ export function CourseTopBar({
     onPickWorld: (world: number) => void;
     onOutline: () => void;
     extra?: ReactNode;
+    /** The lab id for the text-only terminal version, such as "docker" */
+    terminalLab?: string;
     rank: Rank;
     stars: number;
     maxStars: number;
@@ -66,6 +69,11 @@ export function CourseTopBar({
             <button type="button" onClick={onOutline} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
                 📚 Outline
             </button>
+            {terminalLab && (
+                <Link href={`/playground/terminal?lab=${terminalLab}`} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent" title="Play this lab with only the keyboard: type next for the next mission">
+                    ⌨ Terminal mode
+                </Link>
+            )}
             {extra}
             <span className="text-base font-semibold" title="Your rank">
                 {rank.icon} {rank.title}

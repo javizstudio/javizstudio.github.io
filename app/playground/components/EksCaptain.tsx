@@ -364,6 +364,7 @@ export default function EksCaptain() {
                 rank={rank}
                 stars={stars + quizStars}
                 maxStars={maxStars}
+                terminalLab="eks"
                 extra={
                     incident ? (
                         <button type="button" disabled={busy} onClick={leaveIncidents} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
