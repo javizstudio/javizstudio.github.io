@@ -5,6 +5,7 @@
 import type { Pt, Shade, Shape } from "./geometry";
 import type { Style } from "./render";
 import { PEOPLE_WORLD, peopleLessons } from "./people";
+import { WIZARD_WORLD, wizardLessons } from "./wizards";
 
 export type Step = {
     say: string;
@@ -38,6 +39,7 @@ export const WORLDS = [
     { icon: "🌳", title: "Everyday things", blurb: "A book, a tree, the sun, a star and a heart." },
     { icon: "✏️", title: "Pencil shading", blurb: "Make things look round and real with hatching: light, shade and the shadow on the ground." },
     { icon: "📖", title: "Draw a story", blurb: "Little pictures with a caption: reading, playing and magic." },
+    WIZARD_WORLD,
     PEOPLE_WORLD,
 ] as const;
 
@@ -477,7 +479,8 @@ export const LESSONS: Lesson[] = [
             { say: "A small beak: a tiny triangle.", shapes: [poly([502, 356], [518, 356], [510, 374])], style: solid(INK, ORANGE, 2), fine: true },
         ],
     },
-    ...peopleLessons(5),
+    ...wizardLessons(5),
+    ...peopleLessons(6),
 ];
 
 export const lessonsOf = (world: number) => LESSONS.filter((l) => l.world === world);

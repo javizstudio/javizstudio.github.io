@@ -96,7 +96,7 @@ for (const lesson of LESSONS) {
 // ---------- the lessons ----------
 eq("lesson ids are unique", new Set(LESSONS.map((l) => l.id)).size, LESSONS.length);
 for (let w = 0; w < WORLDS.length; w++) if (LESSONS.filter((l) => l.world === w).length < 2) fail("worlds", `world ${w} has fewer than 2 lessons`);
-const FORBIDDEN = /potter|hogwarts|gryffindor|expecto|quidditch|dumbledore|voldemort|hermione|muggle/i;
+const FORBIDDEN = /potter|hogwarts|gryffindor|slytherin|hufflepuff|ravenclaw|expecto|quidditch|dumbledore|voldemort|hermione|weasley|hagrid|dobby|buckbeak|malfoy|draco|muggle|leviosa|levi-o-sa/i;
 for (const l of LESSONS) {
     const where = `lesson ${l.id}`;
     if (l.world < 0 || l.world >= WORLDS.length) fail(where, "bad world");
@@ -117,11 +117,27 @@ for (const l of LESSONS) {
     }
 }
 eq("the pencil shading lessons come before the stories", [...new Set(LESSONS.filter((l) => l.steps.some((s) => s.shade)).map((l) => l.world))], [3]);
-eq("the story lessons are in the story world", [...new Set(LESSONS.filter((l) => l.story).map((l) => l.world))], [4]);
+eq("the story lessons are in the story world and wizard school", [...new Set(LESSONS.filter((l) => l.story).map((l) => l.world))], [4, 5]);
+// ---------- Wizard school (an easy level) ----------
+{
+    const wiz = LESSONS.filter((l) => l.world === 5);
+    eq("wizard school is world 6", WORLDS[5].title, "Wizard school");
+    eq("wizard school has its seven characters", wiz.map((l) => l.id), ["wiz-headmaster", "wiz-redhead", "wiz-clever", "wiz-hippogriff", "wiz-elf", "wiz-giant", "wiz-rival"]);
+    for (const l of wiz) {
+        if (l.steps.length > 10) fail(`lesson ${l.id}`, "an easy lesson should have 10 steps or fewer");
+        if (l.steps.filter((s) => s.fine).length > 3) fail(`lesson ${l.id}`, "an easy lesson should have at most 3 careful (fine) steps");
+        if (l.steps.some((s) => s.shapes.length > 2)) fail(`lesson ${l.id}`, "an easy step traces at most 2 shapes");
+        for (const [i, s] of l.steps.entries())
+            for (const e of s.extras ?? []) {
+                const b = bounds(outline(e.shape));
+                if (b.minX < 0 || b.minY < 0 || b.maxX > W || b.maxY > H) fail(`${l.id} step ${i + 1}`, "an extra is outside the drawing area");
+            }
+    }
+}
 // ---------- People in action ----------
 {
-    const people = LESSONS.filter((l) => l.world === 5);
-    eq("people in action is the last world", WORLDS.length - 1, 5);
+    const people = LESSONS.filter((l) => l.world === 6);
+    eq("people in action is the last world", WORLDS.length - 1, 6);
     eq("people in action has its six lessons", people.map((l) => l.id), ["people-standing", "people-biking", "people-swimming", "people-studying", "people-football", "people-kite"]);
     eq("the earlier lessons are unchanged in number and order", LESSONS.filter((l) => l.world < 5).map((l) => l.id).join(), "lines,circles,shapes,curves,house,smiley,kid-face,feelings,book,tree,sun-cloud,star-heart,shade-hatching,shade-values,shade-ball,shade-box,shade-tree,story-reading,story-playing,story-wizard");
     for (const l of people) {
