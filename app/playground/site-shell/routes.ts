@@ -31,4 +31,5 @@ export const ROUTES: Route[] = [
     { path: "/playground/docker-captain", icon: "🐳", title: "Docker Captain", tag: "Cloud", description: "Learn Docker on a simulated laptop: containers, images, Dockerfiles, volumes and more." },
     { path: "/playground/aws-captain", icon: "☁", title: "AWS Captain", tag: "Cloud", description: "Get ready for the AWS Cloud Practitioner exam in a simulated AWS account: Regions, IAM,…" },
     { path: "/playground/piano-notes/songs", icon: "🎹", title: "Piano Songs", tag: "Music", description: "Play-along song lessons for the piano." },
+    { path: "/playground/sql-quest", icon: "🗄", title: "SQL Quest", tag: "Coding", description: "Learn SQL from SELECT to window functions and query performance, with real SQLite." },
 ];

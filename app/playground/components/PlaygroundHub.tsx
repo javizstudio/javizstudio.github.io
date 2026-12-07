@@ -102,6 +102,14 @@ const activities = [
         edge: "oklch(0.7 0.05 250)",
     },
     {
+        href: "/playground/sql-quest",
+        icon: "🗄",
+        title: "SQL Quest",
+        description: "Learn SQL from SELECT to GROUP BY, joins, CTEs, window functions with PARTITION BY, and making slow queries fast with indexes and query plans. Real SQLite runs in your browser.",
+        tag: "Coding",
+        edge: "oklch(0.72 0.12 210)",
+    },
+    {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",
