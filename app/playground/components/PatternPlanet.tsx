@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tileName, type PQuestion, type Tile } from "../pattern-planet/generators";
 import { LEVELS, ROUND_LENGTH, WORLDS, makeRound, type Level } from "../pattern-planet/levels";
+import type { Action, Ask } from "../hand-control/gestures";
+import HandControl from "./HandControl";
 
 type Progress = { stars: Record<string, number>; sound: boolean; read: boolean };
 type Status = "asking" | "again" | "right" | "revealed";
@@ -175,12 +177,23 @@ export default function PatternPlanet() {
 
     const totalStars = Object.values(progress.stars).reduce((a, b) => a + b, 0);
 
+    // ---------- answering with hands (camera) ----------
+    const current = round?.questions[round.index];
+    const ask: Ask = !round || !current ? { kind: "idle" } : round.status === "right" || round.status === "revealed" ? { kind: "next" } : { kind: "choice", n: current.choices.length };
+    function onHand(a: Action) {
+        if (!round) return;
+        if (a.kind === "choose") pick(a.index);
+        else if (a.kind === "next") next();
+    }
+    const hand = <HandControl ask={ask} onAction={onHand} />;
+
     // ---------- a round ----------
     if (round) {
         const q = round.questions[round.index];
         const done = round.status === "right" || round.status === "revealed";
         return (
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-3 py-5">
+                {hand}
                 <div className="flex items-center gap-3">
                     <button type="button" onClick={() => setRound(null)} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
                         ← Back
@@ -247,6 +260,7 @@ export default function PatternPlanet() {
     if (result) {
         return (
             <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center gap-4 px-3 py-8 text-center">
+                {hand}
                 <p className="text-6xl" aria-hidden="true">
                     {result.stars >= 2 ? "🎉" : "👍"}
                 </p>
@@ -273,6 +287,7 @@ export default function PatternPlanet() {
     // ---------- the map ----------
     return (
         <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 px-3 py-5">
+            {hand}
             <header className="flex flex-wrap items-center gap-3">
                 <div>
                     <h1 className="text-3xl font-extrabold">🪐 Pattern Planet</h1>

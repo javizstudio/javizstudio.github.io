@@ -89,7 +89,7 @@ const activities = [
         href: "/playground/doodle-studio",
         icon: "🎨",
         title: "Doodle Studio",
-        description: "Learn to draw by tracing: lines, circles, faces, a book and a tree, then little story pictures (reading, playing together, a cute little wizard) with a funny meme caption. Hand-drawn look with rough.js.",
+        description: "Learn to draw by tracing: lines, circles, faces, a book and a tree, then pencil shading (hatching, light and shadow), people in action (biking, swimming, studying, playing) and little story pictures (reading, playing together, a cute little wizard) with a funny meme caption. Hand-drawn look with rough.js.",
         tag: "Kids",
         edge: "oklch(0.78 0.14 20)",
     },

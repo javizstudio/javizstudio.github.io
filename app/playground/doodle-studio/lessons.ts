@@ -2,15 +2,21 @@
 // shapes, and each traced shape is redrawn in colour by rough.js. The last lessons are little story scenes.
 // All the characters are original (a "Little Wizard" with round glasses is NOT a licensed character).
 
-import type { Pt, Shape } from "./geometry";
+import type { Pt, Shade, Shape } from "./geometry";
 import type { Style } from "./render";
+import { PEOPLE_WORLD, peopleLessons } from "./people";
 
 export type Step = {
     say: string;
+    /** shapes to trace (empty in a shading step) */
     shapes: Shape[];
     style: Style;
+    /** a shading step: the child shades a region with pencil lines instead of tracing a line */
+    shade?: Shade;
     /** small details (eyes, whiskers) need a more careful line, so the guide is checked more closely */
     fine?: boolean;
+    /** small details drawn for the child once the step is traced (a face, spokes): too small to trace by hand */
+    extras?: { shape: Shape; style: Style }[];
     /** words that appear on the picture once the step is done */
     text?: { x: number; y: number; t: string; size?: number };
 };
@@ -30,7 +36,9 @@ export const WORLDS = [
     { icon: "✏️", title: "Lines & shapes", blurb: "Warm up your hand: lines, circles, squares, curves." },
     { icon: "🙂", title: "Faces", blurb: "Happy faces, kid faces and feelings." },
     { icon: "🌳", title: "Everyday things", blurb: "A book, a tree, the sun, a star and a heart." },
+    { icon: "✏️", title: "Pencil shading", blurb: "Make things look round and real with hatching: light, shade and the shadow on the ground." },
     { icon: "📖", title: "Draw a story", blurb: "Little pictures with a caption: reading, playing and magic." },
+    PEOPLE_WORLD,
 ] as const;
 
 // ---------- small helpers to write shapes quickly ----------
@@ -66,6 +74,31 @@ const cloud = (cx: number, cy: number, w: number): Shape => {
     pts.push([cx + 90 * k, cy + 32 * k]);
     return poly(...pts);
 };
+
+/** The shadow side of a ball: the part of the circle that is NOT inside a second circle nudged towards the light. */
+const crescent = (cx: number, cy: number, r: number, lightX: number, lightY: number, shift: number): Shape => {
+    const len = Math.hypot(lightX, lightY);
+    const c2: Pt = [cx + (lightX / len) * shift, cy + (lightY / len) * shift];
+    const N = 120;
+    const ring = (x: number, y: number, rad: number) => Array.from({ length: N }, (_, i): Pt => [x + rad * Math.cos((2 * PI * i) / N), y + rad * Math.sin((2 * PI * i) / N)]);
+    // keep the points of one circle that are on the right side of the other, as one run of neighbours
+    const run = (pts: Pt[], keep: (p: Pt) => boolean): Pt[] => {
+        const k = pts.map(keep);
+        const start = k.findIndex((v, i) => v && !k[(i + N - 1) % N]);
+        const out: Pt[] = [];
+        for (let n = 0; n < N; n++) if (k[(start + n) % N]) out.push(pts[(start + n) % N]);
+        return out;
+    };
+    const outer = run(ring(cx, cy, r), (p) => Math.hypot(p[0] - c2[0], p[1] - c2[1]) > r);
+    const inner = run(ring(c2[0], c2[1], r), (p) => Math.hypot(p[0] - cx, p[1] - cy) < r);
+    const d = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const gap = (x: Pt[]) => d(outer[outer.length - 1], x[0]) + d(x[x.length - 1], outer[0]);
+    const back = [...inner].reverse();
+    return poly(...outer, ...(gap(inner) <= gap(back) ? inner : back));
+};
+const GRAPHITE = "#475569";
+const shade = (region: Shape, ...layers: [angle: number, cover: number][]): Shade => ({ region, layers: layers.map(([angle, cover]) => ({ angle, cover })), tone: GRAPHITE });
+const NONE: Style = { stroke: "none" };
 
 const INK = "#334155";
 const SKIN = "#fcd9b6";
@@ -269,10 +302,89 @@ export const LESSONS: Lesson[] = [
         ],
     },
 
-    // ---------- 3: Draw a story ----------
+
+    // ---------- 3: Pencil shading ----------
+    {
+        id: "shade-hatching",
+        world: 3,
+        icon: "✏️",
+        title: "Hatching",
+        skill: "Shading with parallel pencil lines",
+        tip: "Shading is just lots of lines. Keep them all going the same way, close together, and draw lightly. The closer the lines, the darker it looks. A second layer in the other direction (cross-hatching) is darker still.",
+        steps: [
+            { say: "First a plain rectangle to shade.", shapes: [rect(150, 100, 300, 190)], style: s(INK, undefined, 3) },
+            { say: "Hatching: fill it with slanting lines like /, parallel and close. Go back and forth, lightly.", shapes: [], style: NONE, shade: shade(rect(150, 100, 300, 190), [45, 0.6]) },
+            { say: "Cross-hatching: add lines going the other way, like \\, on top of the first ones. It gets darker!", shapes: [], style: NONE, shade: shade(rect(150, 100, 300, 190), [135, 0.6]), text: { x: 300, y: 330, t: "two layers = darker", size: 18 } },
+            { say: "A gradient: make only the bottom half darker, with more / lines pressed close together.", shapes: [], style: NONE, shade: shade(rect(150, 195, 300, 95), [45, 0.75]), text: { x: 300, y: 365, t: "darker at the bottom", size: 18 } },
+        ],
+    },
+    {
+        id: "shade-values",
+        world: 3,
+        icon: "🌗",
+        title: "From light to dark",
+        skill: "A value scale: four shades of grey",
+        tip: "Artists make a value scale to learn their pencil. Light shade = few lines far apart. Darker = lines closer together. Darkest = two layers of close lines, crossing. Practise it, and every drawing gets easier.",
+        steps: [
+            { say: "Four squares in a row. Draw them one after another.", shapes: [rect(40, 150, 100, 100), rect(185, 150, 100, 100), rect(330, 150, 100, 100), rect(475, 150, 100, 100)], style: s(INK, undefined, 3) },
+            { say: "Square 1, light: a few / lines, not too close.", shapes: [], style: NONE, shade: shade(rect(40, 150, 100, 100), [45, 0.45]), text: { x: 90, y: 280, t: "light", size: 17 } },
+            { say: "Square 2, medium: / lines closer together.", shapes: [], style: NONE, shade: shade(rect(185, 150, 100, 100), [45, 0.7]), text: { x: 235, y: 280, t: "medium", size: 17 } },
+            { say: "Square 3, dark: / lines, then \\ lines across them.", shapes: [], style: NONE, shade: shade(rect(330, 150, 100, 100), [45, 0.65], [135, 0.55]), text: { x: 380, y: 280, t: "dark", size: 17 } },
+            { say: "Square 4, darkest: two layers, very close together.", shapes: [], style: NONE, shade: shade(rect(475, 150, 100, 100), [45, 0.8], [135, 0.7]), text: { x: 525, y: 280, t: "darkest", size: 17 } },
+        ],
+    },
+    {
+        id: "shade-ball",
+        world: 3,
+        icon: "🏀",
+        title: "A round ball",
+        skill: "Light, shade and a cast shadow",
+        tip: "To make a flat circle look round, decide where the light comes from. The side facing the light stays white. The side away from it gets shade, darkest near the edge. The ball also throws a shadow on the ground, on the opposite side from the light.",
+        steps: [
+            { say: "First the ground: a flat line.", shapes: [line(50, 312, 550, 312)], style: s(INK, undefined, 3) },
+            { say: "A circle sitting on the ground. The light comes from the top left ☀.", shapes: [circle(300, 202, 220)], style: solid(INK, WHITE, 3), text: { x: 90, y: 60, t: "☀ light", size: 22 } },
+            { say: "The side away from the light is darker. Shade the crescent on the lower right with / lines.", shapes: [], style: NONE, shade: shade(crescent(300, 202, 110, -1, -1, 52), [45, 0.6]) },
+            { say: "Darkest right at the edge. Add a thin band of cross-hatching there.", shapes: [], style: NONE, shade: shade(crescent(300, 202, 110, -1, -1, 24), [135, 0.65]) },
+            { say: "The cast shadow: the ball blocks the light, so the ground on the right is dark. Flat lines.", shapes: [], style: NONE, shade: shade(oval(425, 330, 200, 42), [0, 0.7]) },
+        ],
+    },
+    {
+        id: "shade-box",
+        world: 3,
+        icon: "📦",
+        title: "A box in the light",
+        skill: "Three faces, three shades",
+        tip: "A box shows three faces. The top faces the light and stays lightest, the left side is in the middle, and the right side is darkest. A flat shadow lands on the ground, on the side away from the light.",
+        steps: [
+            { say: "The top of the box: a flat diamond.", shapes: [poly([300, 100], [420, 140], [300, 180], [180, 140])], style: solid(INK, WHITE, 3) },
+            { say: "The left side.", shapes: [poly([180, 140], [300, 180], [300, 320], [180, 280])], style: solid(INK, WHITE, 3) },
+            { say: "The right side.", shapes: [poly([300, 180], [420, 140], [420, 280], [300, 320])], style: solid(INK, WHITE, 3), text: { x: 120, y: 80, t: "☀ light from above", size: 18 } },
+            { say: "The left side is a little darker than the top: shade it with / lines.", shapes: [], style: NONE, shade: shade(poly([180, 140], [300, 180], [300, 320], [180, 280]), [45, 0.55]) },
+            { say: "The right side faces away from the light: the darkest. Cross-hatch it.", shapes: [], style: NONE, shade: shade(poly([300, 180], [420, 140], [420, 280], [300, 320]), [45, 0.65], [135, 0.55]) },
+            { say: "The cast shadow on the ground, to the right: flat lines.", shapes: [], style: NONE, shade: shade(poly([300, 322], [422, 284], [530, 318], [410, 352]), [0, 0.65]) },
+        ],
+    },
+    {
+        id: "shade-tree",
+        world: 3,
+        icon: "🌳",
+        title: "The shadow of a tree",
+        skill: "Using shade to make a drawing feel real",
+        tip: "Put it all together: light from one side means shade on the other side of every object, and one long shadow on the ground. Use the same light direction everywhere, and the picture feels real.",
+        steps: [
+            { say: "The ground.", shapes: [curve([30, 400], [200, 390], [400, 404], [570, 392])], style: s("#16a34a", undefined, 5) },
+            { say: "The trunk: a tall rectangle.", shapes: [rect(270, 250, 60, 148)], style: solid(INK, BROWN) },
+            { say: "The leaves: a big circle. The light comes from the top left ☀.", shapes: [circle(300, 160, 190)], style: solid(INK, GREEN, 3), text: { x: 70, y: 60, t: "☀ light", size: 22 } },
+            { say: "Shade the right side of the leaves with / lines.", shapes: [], style: NONE, shade: shade(crescent(300, 160, 95, -1, -1, 50), [45, 0.6]) },
+            { say: "Shade the right side of the trunk with / lines.", shapes: [], style: NONE, shade: shade(rect(300, 250, 30, 148), [45, 0.65]) },
+            { say: "The shadow on the grass, far to the right: flat lines.", shapes: [], style: NONE, shade: shade(oval(435, 422, 250, 44), [0, 0.6]) },
+        ],
+    },
+
+    // ---------- 4: Draw a story ----------
     {
         id: "story-reading",
-        world: 3,
+        world: 4,
         icon: "📚",
         title: "Reading under the tree",
         skill: "A whole scene: a character, a place, a feeling",
@@ -302,7 +414,7 @@ export const LESSONS: Lesson[] = [
     },
     {
         id: "story-playing",
-        world: 3,
+        world: 4,
         icon: "🤝",
         title: "Playing together",
         skill: "Two characters who interact",
@@ -333,7 +445,7 @@ export const LESSONS: Lesson[] = [
     },
     {
         id: "story-wizard",
-        world: 3,
+        world: 4,
         icon: "🧙",
         title: "The Little Wizard",
         skill: "Characters with props: a hat, glasses, a wand",
@@ -365,6 +477,7 @@ export const LESSONS: Lesson[] = [
             { say: "A small beak: a tiny triangle.", shapes: [poly([502, 356], [518, 356], [510, 374])], style: solid(INK, ORANGE, 2), fine: true },
         ],
     },
+    ...peopleLessons(5),
 ];
 
 export const lessonsOf = (world: number) => LESSONS.filter((l) => l.world === world);

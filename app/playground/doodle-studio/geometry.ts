@@ -146,3 +146,106 @@ export function matchStroke(shapes: Shape[], done: boolean[], stroke: Pt[], leve
     });
     return best ?? { index: -1, trace: closest ?? { coverage: 0, near: 0, ratio: 0, passed: false, why: "Look at the dashes and trace them." } };
 }
+
+// ---------- shading with a pencil ----------
+// Hatching is many close, parallel lines. A "shade" step gives a region and one or more layers. A layer is a direction
+// (45 means lines like / , 135 means lines like \ , 0 is flat, 90 is upright) and how much of the region the lines must
+// cover. Lines that are closer together cover more, so denser hatching is darker. Two layers in different directions
+// make cross-hatching, darker still.
+
+export type Layer = { angle: number; cover: number };
+export type Shade = { region: Shape; layers: Layer[]; /** the pencil colour of the finished, tidy shading */ tone: string };
+export type LayerProgress = { angle: number; need: number; cover: number; done: boolean };
+export type ShadeResult = { layers: LayerProgress[]; /** how much of the line in the region ran in a wanted direction */ aligned: number; /** how much of the wanted-direction line fell outside the region */ outside: number; passed: boolean; why: string };
+
+export const CELL = 6;
+/** a pencil line marks the squares of the grid within about this distance */
+const MARK = 4.2;
+/** how far a line may lean from the wanted direction, in degrees */
+export const TILT = 28;
+const OUTSIDE_MAX = 0.55;
+
+/** The direction of a movement on the screen as a line angle: / is 45, \ is 135, flat is 0, upright is 90 */
+export const lineAngle = (dx: number, dy: number) => ((((Math.atan2(-dy, dx) * 180) / Math.PI) % 180) + 180) % 180;
+export const angleDiff = (a: number, b: number) => {
+    const d = Math.abs(a - b) % 180;
+    return d > 90 ? 180 - d : d;
+};
+
+/** Is the point inside the polygon? */
+export function contains(poly: Pt[], p: Pt): boolean {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i];
+        const [xj, yj] = poly[j];
+        if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+}
+
+export const DIRECTION_WORD = (angle: number) => (angle < 22 || angle > 158 ? "flat lines →" : angle < 68 ? "slanting lines like /" : angle < 112 ? "upright lines ↑" : "slanting lines like \\");
+
+/** How well the strokes shade the region: coverage per layer, how parallel the lines are, and whether they stayed inside. */
+export function shadeProgress(region: Shape, layers: Layer[], strokes: Pt[][]): ShadeResult {
+    const poly = outline(region);
+    const b = bounds(poly);
+    const cols = Math.ceil((b.maxX - b.minX) / CELL) + 1;
+    const rows = Math.ceil((b.maxY - b.minY) / CELL) + 1;
+    const centre = (c: number, r: number): Pt => [b.minX + c * CELL + CELL / 2, b.minY + r * CELL + CELL / 2];
+    const inCell = new Uint8Array(cols * rows);
+    let total = 0;
+    for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++) {
+            if (!contains(poly, centre(c, r))) continue;
+            inCell[r * cols + c] = 1;
+            total++;
+        }
+    const marked = layers.map(() => new Uint8Array(cols * rows));
+    let inAligned = 0;
+    let inTotal = 0;
+    let outAligned = 0;
+    for (const stroke of strokes) {
+        const s = resample(stroke, 6);
+        for (let i = 1; i < s.length - 1; i++) {
+            const [a, p, n] = [s[i - 1], s[i], s[i + 1]];
+            const v1: Pt = [p[0] - a[0], p[1] - a[1]];
+            const v2: Pt = [n[0] - p[0], n[1] - p[1]];
+            const l1 = Math.hypot(v1[0], v1[1]);
+            const l2 = Math.hypot(v2[0], v2[1]);
+            if (!l1 || !l2) continue;
+            // the turn-around at the end of a back-and-forth stroke is not a line: skip it
+            if ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2) < -0.17) continue;
+            const ang = lineAngle(n[0] - a[0], n[1] - a[1]);
+            const k = layers.findIndex((l) => angleDiff(ang, l.angle) <= TILT);
+            if (!contains(poly, p)) {
+                if (k >= 0) outAligned++;
+                continue;
+            }
+            inTotal++;
+            if (k < 0) continue;
+            inAligned++;
+            const c0 = Math.floor((p[0] - b.minX) / CELL);
+            const r0 = Math.floor((p[1] - b.minY) / CELL);
+            for (let r = r0 - 1; r <= r0 + 1; r++)
+                for (let c = c0 - 1; c <= c0 + 1; c++) {
+                    if (c < 0 || r < 0 || c >= cols || r >= rows || !inCell[r * cols + c]) continue;
+                    const q = centre(c, r);
+                    if (Math.hypot(q[0] - p[0], q[1] - p[1]) <= MARK) marked[k][r * cols + c] = 1;
+                }
+        }
+    }
+    const progress: LayerProgress[] = layers.map((l, k) => {
+        const cover = total ? marked[k].reduce((n, v) => n + v, 0) / total : 0;
+        return { angle: l.angle, need: l.cover, cover, done: cover >= l.cover };
+    });
+    const aligned = inTotal ? inAligned / inTotal : 0;
+    const outside = inAligned + outAligned ? outAligned / (inAligned + outAligned) : 0;
+    const alignNeed = layers.length > 1 ? 0.7 : 0.6;
+    const first = progress.find((p) => !p.done);
+    let why = "";
+    if (!strokes.length || inTotal === 0) why = `Draw short lines inside the shape: ${DIRECTION_WORD(layers[0].angle)}. Go back and forth, like colouring.`;
+    else if (aligned < alignNeed) why = "Keep your lines parallel, like the teeth of a comb: all going the same way.";
+    else if (outside > OUTSIDE_MAX) why = "A lot of your lines went outside the shape. Press Erase and try shorter lines that stop at the edge.";
+    else if (first) why = first.cover < 0.04 ? `Now add ${DIRECTION_WORD(first.angle)} on top. Two directions make cross-hatching, which is darker.` : `Keep going: ${Math.round(first.cover * 100)}% shaded, you need ${Math.round(first.need * 100)}%. Put the lines closer together.`;
+    return { layers: progress, aligned, outside, passed: why === "", why };
+}

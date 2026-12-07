@@ -22,6 +22,7 @@
     "test:doodle": "tsx app/playground/doodle-studio/doodle.test.ts",
     "test:terminal": "tsx app/playground/lab-terminal/lab-terminal.test.ts",
     "test:shell": "tsx app/playground/site-shell/shell.test.ts",
+    "test:hands": "tsx app/playground/hand-control/gestures.test.ts",
     "test:theme": "tsx lib/theme.test.ts",
     "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",

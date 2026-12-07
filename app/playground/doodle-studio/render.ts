@@ -3,7 +3,7 @@
 
 import rough from "roughjs";
 import type { Drawable, Options } from "roughjs/bin/core";
-import type { Shape } from "./geometry";
+import type { Shade, Shape } from "./geometry";
 
 export type FillStyle = "hachure" | "solid" | "zigzag" | "cross-hatch" | "dots";
 export type Style = { stroke: string; fill?: string; fillStyle?: FillStyle; weight?: number };
@@ -49,7 +49,26 @@ export function svgParts(d: Drawable): SvgPart[] {
 /** The same seed for the same shape every time, so redrawing never changes the picture */
 export const seedOf = (step: number, shape: number) => 100 + step * 17 + shape * 5;
 
+/** The gap between pencil lines for a layer: more cover means lines closer together */
+export const gapFor = (cover: number) => (cover >= 0.85 ? 4.5 : cover >= 0.7 ? 6 : cover >= 0.55 ? 8 : 11);
+
+/** The tidy version of a child's shading: thin pencil lines at the same angle, one layer on top of the other */
+export function shadeDrawables(shade: Shade, seed: number): Drawable[] {
+    return shade.layers.map((l, k) =>
+        // rough.js counts its hatch angle from upright lines: 0 is | , -45 is / , -90 is flat, -135 is \
+        drawable(shade.region, { stroke: "none", fill: shade.tone, fillStyle: "hachure" }, seed + k * 3, { stroke: "none", hachureAngle: l.angle - 90, hachureGap: gapFor(l.cover), fillWeight: 1.1, roughness: 1.4, strokeWidth: 0 }),
+    );
+}
+
+type SceneStep = { shapes: Shape[]; style: Style; shade?: Shade; extras?: { shape: Shape; style: Style }[] };
+/** All the drawings of one step */
+export const stepDrawables = (st: SceneStep, i: number): Drawable[] => [
+    ...st.shapes.map((sh, j) => drawable(sh, st.style, seedOf(i, j))),
+    ...(st.shade ? shadeDrawables(st.shade, seedOf(i, 0)) : []),
+    ...(st.extras ?? []).map((x, j) => drawable(x.shape, x.style, seedOf(i, 40 + j), { roughness: 0.8 })),
+];
+
 /** The whole picture of the first `upTo` steps, as SVG pieces (used for the little pictures on the map and by the tests) */
-export function sceneParts(steps: { shapes: Shape[]; style: Style }[], upTo = steps.length): SvgPart[] {
-    return steps.slice(0, upTo).flatMap((st, i) => st.shapes.flatMap((sh, j) => svgParts(drawable(sh, st.style, seedOf(i, j)))));
+export function sceneParts(steps: SceneStep[], upTo = steps.length): SvgPart[] {
+    return steps.slice(0, upTo).flatMap((st, i) => stepDrawables(st, i).flatMap((d) => svgParts(d)));
 }

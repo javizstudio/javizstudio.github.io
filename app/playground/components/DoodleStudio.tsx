@@ -2,10 +2,10 @@
 
 import rough from "roughjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { H, W, levelFor, matchStroke, outline, type Pt } from "../doodle-studio/geometry";
+import { DIRECTION_WORD, H, W, levelFor, matchStroke, outline, shadeProgress, type Pt, type ShadeResult } from "../doodle-studio/geometry";
 import { LESSONS, WORLDS, lessonsOf, type Lesson, type Step } from "../doodle-studio/lessons";
 import { layoutMeme } from "../doodle-studio/meme";
-import { drawable, guide, sceneParts, seedOf } from "../doodle-studio/render";
+import { guide, sceneParts, stepDrawables } from "../doodle-studio/render";
 
 type Progress = { stars: Record<string, number>; sound: boolean };
 const SAVE_KEY = "doodle-studio-v1";
@@ -31,6 +31,8 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
     const canvas = useRef<HTMLCanvasElement>(null);
     const audio = useRef<AudioContext | null>(null);
     const stroke = useRef<Pt[]>([]);
+    /** the pencil lines drawn so far in the shading step */
+    const lines = useRef<Pt[][]>([]);
     const drawing = useRef(false);
     const [stepIdx, setStepIdx] = useState(0);
     const [matched, setMatched] = useState<boolean[]>(() => lesson.steps[0].shapes.map(() => false));
@@ -39,9 +41,11 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
     const [done, setDone] = useState(false);
     const [caption, setCaption] = useState<number | null>(null);
     const [cheer, setCheer] = useState(0);
+    const [shadeResult, setShadeResult] = useState<ShadeResult | null>(null);
+    const [rev, setRev] = useState(0);
 
-    const drawn = useMemo(() => lesson.steps.map((st, i) => st.shapes.map((sh, j) => drawable(sh, st.style, seedOf(i, j)))), [lesson]);
-    const guides = useMemo(() => lesson.steps.map((st) => st.shapes.map((sh, j) => guide(sh, 9 + j))), [lesson]);
+    const drawn = useMemo(() => lesson.steps.map((st, i) => stepDrawables(st, i)), [lesson]);
+    const guides = useMemo(() => lesson.steps.map((st) => (st.shade ? [guide(st.shade.region, 9)] : st.shapes.map((sh, j) => guide(sh, 9 + j)))), [lesson]);
     const step = lesson.steps[Math.min(stepIdx, lesson.steps.length - 1)];
 
     const tone = useCallback(
@@ -73,6 +77,7 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
         const cv = canvas.current;
         const ctx = cv?.getContext("2d");
         if (!cv || !ctx) return;
+        void rev; // repaint when the pencil lines change
         ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
         ctx.fillStyle = PAPER;
         ctx.fillRect(0, 0, W, H);
@@ -84,11 +89,27 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
             ctx.fillStyle = "#475569";
             ctx.fillText(t.t, t.x, t.y);
         };
-        for (let i = 0; i < Math.min(stepIdx, lesson.steps.length); i++) {
+        // every finished step (all of them once the picture is done, so the last step shows too)
+        for (let i = 0; i < (done ? lesson.steps.length : Math.min(stepIdx, lesson.steps.length)); i++) {
             drawn[i].forEach((d) => rc.draw(d));
             if (lesson.steps[i].text) text(lesson.steps[i].text!);
         }
         if (!done) {
+            const shading = lesson.steps[stepIdx].shade;
+            if (shading) {
+                rc.draw(guides[stepIdx][0]);
+                // the child's pencil lines: thin, grey and a little see-through, like real graphite
+                ctx.strokeStyle = "rgba(71,85,105,0.85)";
+                ctx.lineWidth = 1.6;
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                for (const l of [...lines.current, stroke.current]) {
+                    if (l.length < 2) continue;
+                    ctx.beginPath();
+                    l.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+                    ctx.stroke();
+                }
+            }
             lesson.steps[stepIdx].shapes.forEach((sh, j) => {
                 if (matched[j]) rc.draw(drawn[stepIdx][j]);
                 else {
@@ -103,7 +124,7 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
                     ctx.stroke();
                 }
             });
-            if (stroke.current.length > 1) {
+            if (stroke.current.length > 1 && !shading) {
                 ctx.strokeStyle = "#0f172a";
                 ctx.lineWidth = 4;
                 ctx.lineCap = "round";
@@ -131,12 +152,14 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
             m.top.forEach((t, i) => line(t, 12 + m.size * (i + 1)));
             m.bottom.forEach((t, i) => line(t, H - 14 - m.size * (m.bottom.length - 1 - i)));
         }
-    }, [stepIdx, matched, done, caption, lesson, drawn, guides]);
+    }, [stepIdx, matched, done, caption, lesson, drawn, guides, rev]);
 
     useEffect(() => paint(), [paint]);
 
     // ---------- moving on ----------
     function finishShapes(next: boolean[]) {
+        lines.current = [];
+        setShadeResult(null);
         if (!next.every(Boolean)) {
             setMatched(next);
             return;
@@ -186,6 +209,21 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
         drawing.current = false;
         const pts = stroke.current;
         stroke.current = [];
+        if (step.shade) {
+            if (pts.length > 3) lines.current = [...lines.current, pts];
+            const r = shadeProgress(step.shade.region, step.shade.layers, lines.current);
+            if (r.passed) {
+                setCheer((c) => c + 1);
+                setMessage(`${CHEERS[cheer % CHEERS.length]} That is real shading.`);
+                tone([660, 880]);
+                finishShapes([]);
+            } else {
+                setShadeResult(r);
+                setMessage(r.why);
+                setRev((n) => n + 1);
+            }
+            return;
+        }
         const res = matchStroke(step.shapes, matched, pts, levelFor(step.fine));
         if (res.index < 0) {
             setMessage(res.trace.why);
@@ -198,6 +236,13 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
         tone([660, 880]);
         const next = matched.map((m, i) => m || i === res.index);
         finishShapes(next);
+    }
+
+    function erase() {
+        lines.current = [];
+        setShadeResult(null);
+        setMessage("Erased. Start the shading again, lightly.");
+        setRev((n) => n + 1);
     }
 
     function download() {
@@ -245,6 +290,30 @@ function Play({ lesson, sound, onExit, onDone, onNext }: { lesson: Lesson; sound
                     {!done ? (
                         <section aria-live="polite" className="card-pop p-4">
                             <p className="text-lg font-bold">{step.say}</p>
+                            {step.shade && (
+                                <div className="mt-2 flex flex-col gap-1.5">
+                                    <p className="text-sm text-muted-foreground">Shade inside the dashed shape with short, parallel pencil lines. Go back and forth.</p>
+                                    {step.shade.layers.map((l, k) => {
+                                        const have = shadeResult?.layers[k]?.cover ?? 0;
+                                        return (
+                                            <div key={k} className="text-xs">
+                                                <div className="flex justify-between font-semibold">
+                                                    <span>{DIRECTION_WORD(l.angle)}</span>
+                                                    <span>
+                                                        {Math.round(have * 100)}% of {Math.round(l.cover * 100)}%
+                                                    </span>
+                                                </div>
+                                                <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={DIRECTION_WORD(l.angle)} aria-valuenow={Math.round(Math.min(1, have / l.cover) * 100)} aria-valuemin={0} aria-valuemax={100}>
+                                                    <div className="h-full bg-[#475569] transition-all" style={{ width: `${Math.min(1, have / l.cover) * 100}%` }} />
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                    <button type="button" onClick={erase} className="mt-1 self-start rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">
+                                        ↶ Erase my shading
+                                    </button>
+                                </div>
+                            )}
                             {step.shapes.length > 1 && <p className="mt-1 text-sm text-muted-foreground">{left} more to draw in this step. Start at each orange dot.</p>}
                             {step.shapes.length === 1 && <p className="mt-1 text-sm text-muted-foreground">Start at the orange dot and follow the dashes.</p>}
                             {message && <p className="mt-2 font-semibold text-[#b45309]">{message}</p>}
