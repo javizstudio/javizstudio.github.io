@@ -7,7 +7,7 @@ import { ADAPTERS, adapterById } from "../lab-terminal/adapters";
 import { LabSession, menuLines, type Adapter, type Saved, type TLine } from "../lab-terminal/session";
 
 const COLOR: Record<TLine["kind"], string> = { cmd: "text-[#86efac]", out: "text-[#e2e8f0]", err: "text-[#fca5a5]", info: "text-[#93c5fd]", head: "font-bold text-[#fde047]", good: "text-[#86efac]", dim: "text-[#64748b]" };
-const GUI: Record<string, string> = { docker: "/playground/docker-captain", eks: "/playground/eks-captain", aws: "/playground/aws-captain", redis: "/playground/redis-lab", kafka: "/playground/kafka-lab", spring: "/playground/spring-integration" };
+const GUI: Record<string, string> = { docker: "/playground/docker-captain", eks: "/playground/eks-captain", aws: "/playground/aws-captain", redis: "/playground/redis-lab", kafka: "/playground/kafka-lab", spring: "/playground/spring-integration", git: "/playground/git-lab" };
 const CLEAR = "\u0000clear";
 const MAX_LINES = 900;
 

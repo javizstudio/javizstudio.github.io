@@ -25,6 +25,7 @@
     "test:hands": "tsx app/playground/hand-control/gestures.test.ts",
     "test:sql": "tsx app/playground/sql-quest/sql.test.ts",
     "test:quant": "tsx app/playground/quant-arena/quant.test.ts",
+    "test:git": "tsx app/playground/git-lab/git.test.ts",
     "test:theme": "tsx lib/theme.test.ts",
     "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",

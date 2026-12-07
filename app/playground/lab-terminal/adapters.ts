@@ -15,6 +15,8 @@ import * as redis from "../redis-lab/missions";
 import { COMMANDS as KAFKA_COMMANDS, Kafka } from "../kafka-lab/engine";
 import * as kafka from "../kafka-lab/missions";
 import { COMMANDS as SPRING_COMMANDS, Spring } from "../spring-integration/engine";
+import { GIT_COMMANDS, Git } from "../git-lab/engine";
+import * as git from "../git-lab/missions";
 import * as spring from "../spring-integration/missions";
 import type { CmdMission } from "../components/CommandCourse";
 import type { Adapter, Runtime, SolveAction } from "./session";
@@ -160,6 +162,35 @@ function commandRuntime<E extends CmdEngine>(missions: CmdMission<E>[], create: 
     };
 }
 
+// ---------- Git Lab: like the command labs, but a solution step can need an id known only after setup ----------
+function gitRuntime(): Runtime {
+    let g = new Git();
+    const make = (i: number) => {
+        const x = new Git();
+        git.missions[i].setup(x);
+        x.history = [];
+        return x;
+    };
+    return {
+        start(i) {
+            g = make(i);
+            return [];
+        },
+        exec: (line) => g.exec(line),
+        tick() {},
+        done: (i) => git.missions[i].check(g),
+        hint: (i) => git.missions[i].hint,
+        fix: () => undefined,
+        files: { list: () => Object.keys(g.work), read: (n) => g.work[n], write: (n, t) => void (g.work[n] = t.replace(/\n$/, "")) },
+        completions: () => [...GIT_COMMANDS, ...Object.keys(g.branches), ...Object.keys(g.work)],
+        prompt: () => `you@repo (${g.detached ? "detached" : g.headBranch})`,
+        solveStep: (i, k) => {
+            const st = git.missions[i].solve[k];
+            return st === undefined ? undefined : { kind: "cmd", text: typeof st === "function" ? st(g) : st };
+        },
+    };
+}
+
 const info = (text: string): EngineLine => ({ kind: "info", text });
 const out = (text: string): EngineLine => ({ kind: "out", text });
 
@@ -241,6 +272,19 @@ export const ADAPTERS: Adapter[] = [
         rankFor: spring.rankFor,
         worldStart: spring.worldStart,
         create: () => commandRuntime(spring.missions, (i) => new Spring(spring.missions[i].setup), "spring", () => SPRING_COMMANDS),
+    },
+    {
+        id: "git",
+        name: "Git Lab",
+        icon: "🌳",
+        saveKey: "git-lab-progress-v1",
+        intro: ["A small Git in your browser. Type git commands; change files with echo \"text\" > file, cat, ls and rm (or edit <file>)."],
+        help: [out(`git ${GIT_COMMANDS.join(" | ")}`), info('Files: echo "text" > file, echo "more" >> file, cat, ls, rm. Names: a branch, a tag, HEAD~1, HEAD@{1}, or an id.')],
+        worlds: git.WORLDS,
+        missions: git.missions,
+        rankFor: git.rankFor,
+        worldStart: git.worldStart,
+        create: () => gitRuntime(),
     },
 ];
 

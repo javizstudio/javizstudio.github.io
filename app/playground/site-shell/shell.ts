@@ -19,7 +19,7 @@ export type ShellResult = {
 
 export const COMMANDS = ["cd", "ls", "dir", "pwd", "open", "go", "find", "tree", "home", "back", "lab", "theme", "help", "clear", "cls", "exit", "close"];
 export const THEME_NAMES = ["light", "dark", "terminal"];
-const LABS = ["docker", "eks", "aws", "redis", "kafka", "spring"];
+const LABS = ["docker", "eks", "aws", "redis", "kafka", "spring", "git"];
 
 const out = (text: string): ShellLine => ({ kind: "out", text });
 const err = (text: string): ShellLine => ({ kind: "err", text });

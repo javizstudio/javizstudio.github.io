@@ -33,4 +33,5 @@ export const ROUTES: Route[] = [
     { path: "/playground/piano-notes/songs", icon: "🎹", title: "Piano Songs", tag: "Music", description: "Play-along song lessons for the piano." },
     { path: "/playground/sql-quest", icon: "🗄", title: "SQL Quest", tag: "Coding", description: "Learn SQL from SELECT to window functions and query performance, with real SQLite." },
     { path: "/playground/quant-arena", icon: "📈", title: "Quant Arena", tag: "Coding", description: "Probability, statistics and game theory for quant trading interviews." },
+    { path: "/playground/git-lab", icon: "🌳", title: "Git Lab", tag: "Coding", description: "Learn Git with real commands and a live commit graph." },
 ];

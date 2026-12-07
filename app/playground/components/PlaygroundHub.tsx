@@ -118,6 +118,14 @@ const activities = [
         edge: "oklch(0.72 0.14 160)",
     },
     {
+        href: "/playground/git-lab",
+        icon: "🌳",
+        title: "Git Lab",
+        description: "Learn Git by typing real commands and watching the commit graph: commit, branch, merge and fix conflicts, reset and revert, push and pull with a teammate, stash, cherry-pick and rebase.",
+        tag: "Coding",
+        edge: "oklch(0.7 0.15 40)",
+    },
+    {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",
