@@ -35,4 +35,10 @@ export const ROUTES: Route[] = [
     { path: "/playground/quant-arena", icon: "📈", title: "Quant Arena", tag: "Coding", description: "Probability, statistics and game theory for quant trading interviews." },
     { path: "/playground/git-lab", icon: "🌳", title: "Git Lab", tag: "Coding", description: "Learn Git with real commands and a live commit graph." },
     { path: "/playground/physics", icon: "🧲", title: "Physics Playground", tag: "Kids", description: "Mirrors, springs, throws and river drift you can play with." },
+    { path: "/playground/chemistry-lab", icon: "⚗️", title: "Chemistry Lab", tag: "Kids", description: "Atoms, bonds, equations, pH and moles in 40 levels." },
+    { path: "/playground/pandas-dojo", icon: "🐼", title: "Pandas Dojo", tag: "Coding", description: "Write real pandas code in 45 missions." },
+    { path: "/playground/game-theory", icon: "♟️", title: "Game Theory Gym", tag: "Maths", description: "Bots, equilibria, game trees, auctions and group games." },
+    { path: "/playground/algebra-quest", icon: "⚖️", title: "Algebra Quest", tag: "Maths", description: "Balance scales, graphs, inequalities and quadratics." },
+    { path: "/playground/math-tricks", icon: "🎩", title: "Math Magic", tag: "Maths", description: "Mental-maths tricks, why they work, and timed drills." },
+    { path: "/playground/rubik-cube", icon: "🧊", title: "Cube Coach", tag: "Kids", description: "Learn to solve the 3x3 cube, then get faster." },
 ];
