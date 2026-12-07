@@ -6,6 +6,8 @@ import type { Question } from "../math-p1/generators";
 import { sayText } from "../math-p1/say";
 import { LEVELS, MIXED, ROUND_LENGTH, WORLDS, makeRound, type Level } from "../math-p1/levels";
 import { VisualView } from "./math/Visuals";
+import type { Action, Ask } from "../hand-control/gestures";
+import HandControl from "./HandControl";
 
 type Progress = { stars: Record<string, number>; sound: boolean; read: boolean };
 type Status = "asking" | "again" | "right" | "revealed";
@@ -151,6 +153,18 @@ export default function MathP1() {
     const totalStars = Object.values(progress.stars).reduce((a, b) => a + b, 0);
     const stickers = LEVELS.filter((l) => (progress.stars[l.id] ?? 0) > 0);
 
+    // ---------- answering with hands (camera) ----------
+    const current = round?.questions[round.index];
+    const ask: Ask = !round || !current ? { kind: "idle" } : round.status === "right" || round.status === "revealed" ? { kind: "next" } : current.answer.kind === "number" ? { kind: "number", typed: round.typed, maxDigits: 3 } : { kind: "choice", n: current.answer.choices.length };
+    function onHand(a: Action) {
+        if (!round) return;
+        if (a.kind === "choose") submit(a.index);
+        else if (a.kind === "type") setRound({ ...round, typed: a.typed });
+        else if (a.kind === "submit" && round.typed) submit(Number(round.typed));
+        else if (a.kind === "next") next();
+    }
+    const hand = <HandControl ask={ask} onAction={onHand} />;
+
     // ---------- results ----------
     if (result) {
         const { level, right, stars, first } = result;
@@ -158,6 +172,7 @@ export default function MathP1() {
         const nextLevel = level.id === "mixed" ? undefined : LEVELS[flat + 1];
         return (
             <div className="flex-1 px-4 py-10 sm:px-6">
+                {hand}
                 <div className="mx-auto max-w-xl text-center">
                     <p aria-hidden="true" className="mb-2 animate-float text-8xl">
                         {stars === 3 ? "🏆" : stars > 0 ? "🎉" : "💪"}
@@ -203,6 +218,7 @@ export default function MathP1() {
         const unit = a.kind === "number" ? a.unit : undefined;
         return (
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-3 py-4 sm:px-5">
+                {hand}
                 <div className="flex flex-wrap items-center gap-3">
                     <button type="button" onClick={() => { window.speechSynthesis?.cancel(); setRound(null); }} className="text-lg font-bold text-primary hover:underline">
                         🏠 Home
@@ -274,6 +290,7 @@ export default function MathP1() {
     // ---------- home ----------
     return (
         <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6">
+            {hand}
             <div className="flex flex-wrap items-center gap-3">
                 <Link href="/playground" className="text-base font-semibold text-primary hover:underline">
                     ← Playground

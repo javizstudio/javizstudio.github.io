@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *, .terminal *));
 
 @theme inline {
   --color-background: var(--background);
@@ -306,4 +306,101 @@
 @keyframes eksGlow {
   0%, 100% { opacity: 1; transform: scale(1); }
   50%      { opacity: 0.35; transform: scale(1.03); }
+}
+
+
+/* ---------- Terminal theme: plain, calm and focused ---------- */
+/* A dark, monospaced, flat look for people who want to concentrate: thin borders, small corners, no bouncing,
+   muted colours. Switch with the theme button in the top bar, or type "theme terminal" in the site terminal. */
+.terminal {
+  color-scheme: dark;
+  --terminal-font: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --background: oklch(0.16 0.012 255);
+  --foreground: oklch(0.9 0.02 150);
+  --card: oklch(0.2 0.014 255);
+  --card-foreground: oklch(0.9 0.02 150);
+  --popover: oklch(0.2 0.014 255);
+  --popover-foreground: oklch(0.9 0.02 150);
+  --primary: oklch(0.8 0.17 150);
+  --primary-foreground: oklch(0.16 0.02 150);
+  --secondary: oklch(0.26 0.016 255);
+  --secondary-foreground: oklch(0.9 0.02 150);
+  --muted: oklch(0.24 0.014 255);
+  --muted-foreground: oklch(0.72 0.03 200);
+  --accent: oklch(0.3 0.03 200);
+  --accent-foreground: oklch(0.94 0.02 150);
+  --destructive: oklch(0.72 0.17 25);
+  --border: oklch(0.38 0.02 220);
+  --input: oklch(0.34 0.02 220);
+  --ring: oklch(0.8 0.17 150);
+  --chart-1: oklch(0.75 0.1 150);
+  --chart-2: oklch(0.75 0.08 230);
+  --chart-3: oklch(0.78 0.09 90);
+  --chart-4: oklch(0.72 0.1 30);
+  --chart-5: oklch(0.72 0.08 300);
+  --radius: 0.25rem;
+  --sidebar: oklch(0.2 0.014 255);
+  --sidebar-foreground: oklch(0.9 0.02 150);
+  --sidebar-primary: oklch(0.8 0.17 150);
+  --sidebar-primary-foreground: oklch(0.16 0.02 150);
+  --sidebar-accent: oklch(0.3 0.03 200);
+  --sidebar-accent-foreground: oklch(0.94 0.02 150);
+  --sidebar-border: oklch(0.38 0.02 220);
+  --sidebar-ring: oklch(0.8 0.17 150);
+
+  --sunny: oklch(0.78 0.11 85);
+  --coral: oklch(0.72 0.1 30);
+  --mint: oklch(0.78 0.1 160);
+  --sky: oklch(0.75 0.08 235);
+  --grape: oklch(0.72 0.1 300);
+}
+
+/* one monospaced font everywhere */
+.terminal *, .terminal *::before, .terminal *::after {
+  font-family: var(--terminal-font) !important;
+  text-shadow: none !important;
+}
+.terminal h1, .terminal h2, .terminal h3, .terminal h4 { letter-spacing: 0; font-weight: 600; }
+.terminal body, body.terminal { line-height: 1.6; }
+
+/* flat: thin lines instead of thick ones, no shadows, no lifting */
+.terminal [class~="border-4"], .terminal [class~="border-2"], .terminal [class~="border-3"] { border-width: 1px; }
+.terminal [class~="border-b-4"] { border-bottom-width: 1px; }
+.terminal header { border-bottom-color: var(--border) !important; }
+.terminal [class*="shadow-"] { box-shadow: none !important; }
+.terminal [class*="hover:-translate-y"]:hover, .terminal [class*="hover:scale"]:hover { transform: none !important; }
+
+/* the playful building blocks, made plain */
+.terminal .btn-chunky {
+  min-height: 2.5rem;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: none !important;
+  transform: none !important;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.terminal .btn-chunky:hover { filter: brightness(1.12); }
+.terminal .btn-chunky-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.terminal .btn-chunky-sunny { background: transparent; color: var(--foreground); border-color: var(--border); }
+.terminal .card-pop {
+  --card-edge: var(--border) !important;
+  border-width: 1px;
+  border-radius: var(--radius);
+  box-shadow: none !important;
+  transform: none !important;
+}
+.terminal a.card-pop:hover { border-color: var(--primary); }
+
+/* no floating, wiggling or flowing things */
+.terminal .animate-float, .terminal .animate-wiggle, .terminal .animate-bob, .terminal .eks-pop, .terminal .eks-flow { animation: none !important; }
+.terminal .eks-glow::after { animation: none !important; border-color: var(--primary); }
+
+/* rainbow text becomes plain green text */
+.terminal .bg-clip-text { background-image: none !important; -webkit-text-fill-color: var(--primary) !important; color: var(--primary) !important; }
+
+/* games with their own pale panels keep dark text on them, so nothing turns unreadable */
+.terminal .bg-white, .terminal [class*="bg-[#f"], .terminal [class*="bg-[#e"], .terminal [class*="bg-[#d"], .terminal [style*="background:"], .terminal [style*="background-color"] {
+  color: #0f172a;
 }

@@ -287,6 +287,7 @@ export default function DockerCaptain() {
                 rank={rank}
                 stars={stars + quizStars}
                 maxStars={maxStars}
+                terminalLab="docker"
                 extra={
                     incident ? (
                         <button type="button" disabled={busy} onClick={leaveIncidents} className="rounded-full border-2 border-border bg-card px-3 py-1 text-sm font-semibold hover:bg-accent">

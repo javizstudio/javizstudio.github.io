@@ -206,6 +206,7 @@ export default function AwsCaptain() {
             <CourseTopBar
                 icon="☁"
                 title="AWS Captain"
+                terminalLab="aws"
                 worlds={WORLDS}
                 missions={missions}
                 step={step}

@@ -1517,7 +1517,7 @@ export const missions: Mission[] = [
         goal: "Force a failover, wait until shop-db is available, and read the RDS events.",
         hint: (a) => (a.memo.failedOver ? "aws rds describe-events --source-identifier shop-db --source-type db-instance --query 'Events[].Message' --output text" : "aws rds reboot-db-instance --db-instance-identifier shop-db --force-failover"),
         check: (a, r) => {
-            if (r?.extra?.failover) a.memo.failedOver = { az: db(a)?.az };
+            if (r?.extra?.failover && !a.memo.failedOver) a.memo.failedOver = { az: db(a)?.az };
             return !!a.memo.failedOver && verb(r) === "rds describe-events" && !!(r?.extra.events as string[] | undefined)?.includes("Multi-AZ instance failover completed") && db(a)?.az !== a.memo.failedOver.az;
         },
         learned: "The primary moved to the other AZ in about a minute or two. That's Multi-AZ doing its job, automatically, during real failures too. Multi-AZ isn't for scaling: the standby takes no traffic.",

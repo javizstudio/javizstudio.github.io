@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { LayoutGrid, List, Search, Shapes } from "lucide-react";
 
 const activities = [
     {
@@ -10,7 +10,7 @@ const activities = [
         icon: "🦈",
         title: "Typing Shark",
         description: "Type fast to catch words before the shark escapes!",
-        tag: "Typing",
+        tags: ["Kids", "Typing"],
         edge: "oklch(0.78 0.12 235)",
     },
     {
@@ -18,23 +18,183 @@ const activities = [
         icon: "🀄",
         title: "Chinese Flash Cards",
         description: "Learn every HSK 1 & HSK 2 word, topic by topic!",
-        tag: "Language",
+        tags: ["Language"],
         edge: "oklch(0.72 0.14 30)",
+    },
+    {
+        href: "/playground/chinese-words",
+        icon: "🏮",
+        title: "Chinese Top Words",
+        description: "Learn the 30, 100, 300 and then 1000 most common Chinese words, 10 at a time. Flip cards, quizzes and listening, with spaced review so words stick.",
+        tags: ["Language", "Path"],
+        edge: "oklch(0.68 0.19 25)",
     },
     {
         href: "/playground/ds-python",
         icon: "🐍",
         title: "Data Structures in Python",
         description: "Write a Stack, a linked list, a hash table, a search tree, a heap and graph searches in real Python. Hidden tests check your code, and how fast it is.",
-        tag: "Coding",
+        tags: ["Programming", "Path"],
         edge: "oklch(0.8 0.12 130)",
+    },
+    {
+        href: "/playground/redis-lab",
+        icon: "🧰",
+        title: "Redis Lab",
+        description: "Type real Redis commands against a simulator: strings, lists, hashes, sets, sorted sets, expiry, pub/sub and streams. See what each command costs.",
+        tags: ["Programming", "Data"],
+        edge: "oklch(0.7 0.18 25)",
+    },
+    {
+        href: "/playground/kafka-lab",
+        icon: "📨",
+        title: "Kafka Lab",
+        description: "Run a tiny Kafka cluster: topics, partitions, key hashing, consumer groups, offsets, lag and broker failures.",
+        tags: ["Programming", "Data"],
+        edge: "oklch(0.7 0.12 250)",
+    },
+    {
+        href: "/playground/neetcode-path",
+        icon: "🧠",
+        title: "NeetCode Path",
+        description: "62 classic interview problems in 15 categories, from arrays and two pointers to dynamic programming. Write real Python. Hidden tests check it, and how fast it is.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.72 0.14 280)",
+    },
+    {
+        href: "/playground/advanced-ds",
+        icon: "🏗",
+        title: "Advanced Data Structures",
+        description: "Write a trie, union-find, Fenwick and segment trees, an LRU cache, an AVL tree, a Bloom filter and Dijkstra in real Python. Slow code is rejected.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.7 0.13 200)",
+    },
+    {
+        href: "/playground/spring-integration",
+        icon: "🌱",
+        title: "Spring Integration Lab",
+        description: "Wire channels, filters, routers, splitters and aggregators with short commands, and watch every message hop. Learn queue, direct and pub/sub channels, wire taps and error channels.",
+        tags: ["Programming"],
+        edge: "oklch(0.74 0.15 150)",
+    },
+    {
+        href: "/playground/chess-kingdom",
+        icon: "♞",
+        title: "Chess Kingdom",
+        description: "A colourful chess course for kids: how each piece moves, the special rules, checkmate in 1 and 2 puzzles, tactics, and a game against the Baby Bot.",
+        tags: ["Kids"],
+        edge: "oklch(0.78 0.14 60)",
+    },
+    {
+        href: "/playground/pattern-planet",
+        icon: "🪐",
+        title: "Pattern Planet",
+        description: "Find the pattern for kids: red, blue, red, blue... 1, 2, 3... triangle, square, pentagon, which shape is next? Colours, numbers, letters and shapes, read aloud.",
+        tags: ["Kids", "Maths"],
+        edge: "oklch(0.76 0.14 330)",
+    },
+    {
+        href: "/playground/doodle-studio",
+        icon: "🎨",
+        title: "Doodle Studio",
+        description: "Learn to draw by tracing: lines, circles, faces, a book and a tree, then pencil shading (hatching, light and shadow), people in action (biking, swimming, studying, playing) and little story pictures (reading, playing together, a cute little wizard) with a funny meme caption. Hand-drawn look with rough.js.",
+        tags: ["Kids"],
+        edge: "oklch(0.78 0.14 20)",
+    },
+    {
+        href: "/playground/terminal",
+        icon: "⌨️",
+        title: "Lab Terminal",
+        description: "Play the Docker, EKS, AWS, Redis, Kafka and Spring Integration labs in a plain terminal, with only the keyboard. Type next for the next mission, hint for a hint, edit to change a file.",
+        tags: ["Programming"],
+        edge: "oklch(0.7 0.05 250)",
+    },
+    {
+        href: "/playground/sql-quest",
+        icon: "🗄",
+        title: "SQL Quest",
+        description: "Learn SQL from SELECT to GROUP BY, joins, CTEs, window functions with PARTITION BY, and making slow queries fast with indexes and query plans. Real SQLite runs in your browser.",
+        tags: ["Data", "Programming", "Path"],
+        edge: "oklch(0.72 0.12 210)",
+    },
+    {
+        href: "/playground/quant-arena",
+        icon: "📈",
+        title: "Quant Arena",
+        description: "Probability, statistics and game theory for quant trading interviews: expected value, Bayes, distributions, Kelly betting, Nash equilibria, and a market-making game. Simulate any answer.",
+        tags: ["Data", "Maths"],
+        edge: "oklch(0.72 0.14 160)",
+    },
+    {
+        href: "/playground/git-lab",
+        icon: "🌳",
+        title: "Git Lab",
+        description: "Learn Git by typing real commands and watching the commit graph: commit, branch, merge and fix conflicts, reset and revert, push and pull with a teammate, stash, cherry-pick and rebase.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.7 0.15 40)",
+    },
+    {
+        href: "/playground/physics",
+        icon: "🧲",
+        title: "Physics Playground",
+        description: "Play with light, springs, throws and rivers: drag and turn mirrors to steer a laser, tune a spring's mass and stiffness, throw into the wind and swim across a drifting river.",
+        tags: ["Kids", "Science"],
+        edge: "oklch(0.72 0.16 150)",
+    },
+    {
+        href: "/playground/chemistry-lab",
+        icon: "⚗️",
+        title: "Chemistry Lab",
+        description: "Build atoms, join molecules, balance equations and mix acids to see the pH colour change. 40 levels in 6 worlds, plus a free lab.",
+        tags: ["Kids", "Science"],
+        edge: "oklch(0.72 0.17 160)",
+    },
+    {
+        href: "/playground/algebra-quest",
+        icon: "⚖️",
+        title: "Algebra Quest",
+        description: "Solve equations on a balance scale, then graph lines, flip inequality signs and factor quadratics. 37 levels plus endless practice in six worlds.",
+        tags: ["Kids", "Maths"],
+        edge: "oklch(0.72 0.15 230)",
+    },
+    {
+        href: "/playground/math-tricks",
+        icon: "🎩",
+        title: "Math Magic",
+        description: "Learn 29 mental-maths tricks like ×11, squaring 5s and any date's weekday. See why each works, then race the clock.",
+        tags: ["Kids", "Maths"],
+        edge: "oklch(0.70 0.20 305)",
+    },
+    {
+        href: "/playground/rubik-cube",
+        icon: "🧊",
+        title: "Cube Coach",
+        description: "Learn to solve a real 3x3 Rubik's cube, one layer at a time. 26 short lessons, a coach that names your step, and a timer with average of 5.",
+        tags: ["Kids", "Path"],
+        edge: "oklch(0.72 0.17 85)",
+    },
+    {
+        href: "/playground/pandas-dojo",
+        icon: "🐼",
+        title: "Pandas Dojo",
+        description: "Write real pandas code in your browser. 45 missions on a coffee-shop dataset: filtering, cleaning, groupby, merges, time series and speed. Every answer is checked on hidden data too.",
+        tags: ["Data", "Programming", "Path"],
+        edge: "oklch(0.72 0.14 150)",
+    },
+    {
+        href: "/playground/game-theory",
+        icon: "♟️",
+        title: "Game Theory Gym",
+        description: "Play the prisoner's dilemma against bots and enter a tournament. Click best replies in payoff tables, solve game trees, bid in auctions and watch a public good collapse.",
+        tags: ["Maths"],
+        edge: "oklch(0.62 0.19 275)",
     },
     {
         href: "/playground/ds-lab",
         icon: "🧱",
         title: "Data Structure Lab",
         description: "Learn arrays, stacks, queues, linked lists, hash maps, trees, heaps and graphs by running commands and watching the steps each one costs.",
-        tag: "Coding",
+        tags: ["Programming"],
         edge: "oklch(0.8 0.1 190)",
     },
     {
@@ -42,7 +202,7 @@ const activities = [
         icon: "🎧",
         title: "IELTS Vocab and Listening",
         description: "Memorise 112 IELTS words with spaced-repetition cards and quizzes, and train your ears with numbers, dates, spelled names and short talks.",
-        tag: "Language",
+        tags: ["Language"],
         edge: "oklch(0.78 0.11 260)",
     },
     {
@@ -50,7 +210,7 @@ const activities = [
         icon: "🦁",
         title: "Maths with Leo",
         description: "Primary 1 maths for Singapore: counting, adding, time, money, shapes and more, with stars, stickers and read-aloud.",
-        tag: "Maths",
+        tags: ["Kids", "Maths"],
         edge: "oklch(0.82 0.12 70)",
     },
     {
@@ -58,7 +218,7 @@ const activities = [
         icon: "🎬",
         title: "Tsanim Captain",
         description: "Learn the tsanim animation engine by writing real scenes: shapes, transforms, text, maths, trackers and 3D.",
-        tag: "Coding",
+        tags: ["Programming", "Path"],
         edge: "oklch(0.76 0.13 340)",
     },
     {
@@ -66,7 +226,7 @@ const activities = [
         icon: "🧪",
         title: "Tsanim Playground",
         description: "Write tsanim code and watch it animate: a Manim-style engine in your browser, with examples and video export.",
-        tag: "Coding",
+        tags: ["Programming"],
         edge: "oklch(0.74 0.12 20)",
     },
     {
@@ -74,7 +234,7 @@ const activities = [
         icon: "🎹",
         title: "Piano Notes",
         description: "Learn to read notes and find them on the keyboard, then play simple songs along in time. Lessons teach the basic techniques.",
-        tag: "Music",
+        tags: ["Music", "Kids"],
         edge: "oklch(0.74 0.12 300)",
     },
     {
@@ -82,7 +242,7 @@ const activities = [
         icon: "☸️",
         title: "EKS Captain",
         description: "Zero to hero on a simulated EKS cluster: kubectl, YAML, Ingress, Helm, RBAC and Karpenter.",
-        tag: "Cloud",
+        tags: ["Cloud", "Path"],
         edge: "oklch(0.8 0.1 175)",
     },
     {
@@ -90,7 +250,7 @@ const activities = [
         icon: "🐍",
         title: "Python Captain",
         description: "Learn Python by writing real code: variables, loops, functions, dicts and classes, checked by hidden tests.",
-        tag: "Coding",
+        tags: ["Programming", "Path"],
         edge: "oklch(0.8 0.13 105)",
     },
     {
@@ -98,7 +258,7 @@ const activities = [
         icon: "🌬",
         title: "Tailwind Captain",
         description: "Learn Tailwind CSS by styling real pages: spacing, flexbox, grid, hover states, responsive layouts and themes.",
-        tag: "Coding",
+        tags: ["Programming", "Path"],
         edge: "oklch(0.78 0.12 215)",
     },
     {
@@ -106,7 +266,7 @@ const activities = [
         icon: "🐳",
         title: "Docker Captain",
         description: "Learn Docker on a simulated laptop: containers, images, Dockerfiles, volumes and more.",
-        tag: "Cloud",
+        tags: ["Cloud", "Path"],
         edge: "oklch(0.7 0.13 250)",
     },
     {
@@ -114,18 +274,60 @@ const activities = [
         icon: "☁",
         title: "AWS Captain",
         description: "Get ready for the AWS Cloud Practitioner exam in a simulated AWS account: Regions, IAM, security services and more.",
-        tag: "Cloud",
+        tags: ["Cloud", "Path"],
         edge: "oklch(0.78 0.15 65)",
     },
 ];
 
+type View = "grid" | "list" | "icons";
+
+/** The tag chips, in this order. Tags not listed here are added at the end. */
+const TAG_ORDER = ["Kids", "Programming", "Data", "Path", "Maths", "Science", "Cloud", "Language", "Music", "Typing"];
+const TAGS = [...TAG_ORDER, ...activities.flatMap((a) => a.tags).filter((t) => !TAG_ORDER.includes(t))].filter((t, i, all) => all.indexOf(t) === i && activities.some((a) => a.tags.includes(t)));
+const TAG_ABOUT: Record<string, string> = { Path: "Step-by-step courses that take you from beginner to advanced" };
+
+const VIEWS: { id: View; label: string; Icon: typeof List }[] = [
+    { id: "grid", label: "Cards", Icon: LayoutGrid },
+    { id: "list", label: "List", Icon: List },
+    { id: "icons", label: "Icons", Icon: Shapes },
+];
+const VIEW_KEY = "playground-view-v1";
+
+function Tags({ tags, small }: { tags: string[]; small?: boolean }) {
+    return (
+        <span className="flex flex-wrap gap-1.5">
+            {tags.map((t) => (
+                <span key={t} className={`font-bold bg-sky/40 rounded-full ${small ? "text-xs px-2 py-0.5" : "text-sm px-3 py-1"}`}>
+                    {t}
+                </span>
+            ))}
+        </span>
+    );
+}
+
 export default function PlaygroundHub() {
     const [query, setQuery] = useState("");
+    const [tag, setTag] = useState<string | null>(null);
+    const [view, setView] = useState<View>("grid");
+
+    // The saved view is read after the first render, so the static HTML and the first client render match.
+    useEffect(() => {
+        const t = setTimeout(() => {
+            const v = localStorage.getItem(VIEW_KEY);
+            if (v === "grid" || v === "list" || v === "icons") setView(v);
+        }, 0);
+        return () => clearTimeout(t);
+    }, []);
+    function pickView(v: View) {
+        setView(v);
+        localStorage.setItem(VIEW_KEY, v);
+    }
+
+    const q = query.toLowerCase();
     const filtered = activities.filter(
         (a) =>
-            a.title.toLowerCase().includes(query.toLowerCase()) ||
-            a.description.toLowerCase().includes(query.toLowerCase()) ||
-            a.tag.toLowerCase().includes(query.toLowerCase())
+            (!tag || a.tags.includes(tag)) &&
+            (a.title.toLowerCase().includes(q) || a.description.toLowerCase().includes(q) || a.tags.some((t) => t.toLowerCase().includes(q)))
     );
 
     return (
@@ -140,23 +342,92 @@ export default function PlaygroundHub() {
                     </p>
                 </div>
 
-                <div className="relative max-w-md mb-10">
-                    <Search aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 size-5 text-muted-foreground" />
-                    <label htmlFor="activity-search" className="sr-only">Search activities</label>
-                    <input
-                        id="activity-search"
-                        type="search"
-                        placeholder="Search games..."
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        className="w-full h-12 pl-12 pr-5 rounded-full border-2 bg-card text-base outline-none focus:border-primary transition-colors"
-                    />
+                <div className="flex flex-wrap items-center gap-3 mb-4">
+                    <div className="relative flex-1 min-w-56 max-w-md">
+                        <Search aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 size-5 text-muted-foreground" />
+                        <label htmlFor="activity-search" className="sr-only">Search activities</label>
+                        <input
+                            id="activity-search"
+                            type="search"
+                            placeholder="Search games..."
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            className="w-full h-12 pl-12 pr-5 rounded-full border-2 bg-card text-base outline-none focus:border-primary transition-colors"
+                        />
+                    </div>
+                    <div role="group" aria-label="View" className="ml-auto flex rounded-full border-2 bg-card p-1">
+                        {VIEWS.map(({ id, label, Icon }) => (
+                            <button
+                                key={id}
+                                type="button"
+                                onClick={() => pickView(id)}
+                                aria-pressed={view === id}
+                                title={`${label} view`}
+                                className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition-colors ${view === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                            >
+                                <Icon aria-hidden="true" className="size-4" />
+                                <span className="hidden sm:inline">{label}</span>
+                                <span className="sr-only sm:hidden">{label} view</span>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                <div role="group" aria-label="Filter by tag" className="flex flex-wrap gap-2 mb-8">
+                    {[null, ...TAGS].map((t) => {
+                        const on = tag === t;
+                        const count = t ? activities.filter((a) => a.tags.includes(t)).length : activities.length;
+                        return (
+                            <button
+                                key={t ?? "all"}
+                                type="button"
+                                onClick={() => setTag(on && t ? null : t)}
+                                aria-pressed={on}
+                                title={t ? TAG_ABOUT[t] : undefined}
+                                className={`rounded-full border-2 px-3 py-1 text-sm font-bold transition-colors ${on ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:border-primary"}`}
+                            >
+                                {t ?? "All"} <span className={on ? "opacity-80" : "text-muted-foreground"}>{count}</span>
+                            </button>
+                        );
+                    })}
                 </div>
 
                 {filtered.length === 0 ? (
                     <p className="text-lg text-muted-foreground">
-                        🔍 Nothing found. Try a different word!
+                        🔍 Nothing found. Try a different word{tag ? " or another tag" : ""}!
                     </p>
+                ) : view === "list" ? (
+                    <ul className="flex flex-col gap-3">
+                        {filtered.map((a) => (
+                            <li key={a.href}>
+                                <Link href={a.href} className="card-pop group flex items-center gap-4 px-4 py-3" style={{ "--card-edge": a.edge } as React.CSSProperties}>
+                                    <span aria-hidden="true" className="text-4xl shrink-0 w-12 text-center group-hover:animate-wiggle">{a.icon}</span>
+                                    <span className="min-w-0 flex-1">
+                                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                            <span className="text-lg font-bold group-hover:text-primary transition-colors">{a.title}</span>
+                                            <Tags tags={a.tags} small />
+                                        </span>
+                                        <span className="block text-sm text-muted-foreground">{a.description}</span>
+                                    </span>
+                                </Link>
+                            </li>
+                        ))}
+                    </ul>
+                ) : view === "icons" ? (
+                    <div className="grid gap-4 grid-cols-3 sm:grid-cols-4 lg:grid-cols-6">
+                        {filtered.map((a) => (
+                            <Link
+                                key={a.href}
+                                href={a.href}
+                                title={a.description}
+                                className="card-pop group flex flex-col items-center gap-2 p-3 text-center"
+                                style={{ "--card-edge": a.edge } as React.CSSProperties}
+                            >
+                                <span aria-hidden="true" className="text-5xl group-hover:animate-wiggle">{a.icon}</span>
+                                <span className="text-sm font-bold leading-tight group-hover:text-primary transition-colors">{a.title}</span>
+                            </Link>
+                        ))}
+                    </div>
                 ) : (
                     <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                         {filtered.map((a) => (
@@ -173,8 +444,8 @@ export default function PlaygroundHub() {
                                 <p className="mt-1 text-base text-muted-foreground">
                                     {a.description}
                                 </p>
-                                <span className="mt-4 inline-block text-sm font-bold bg-sky/40 rounded-full px-3 py-1">
-                                    {a.tag}
+                                <span className="mt-4 block">
+                                    <Tags tags={a.tags} />
                                 </span>
                             </Link>
                         ))}
