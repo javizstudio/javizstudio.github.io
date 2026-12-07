@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Fredoka, Nunito, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import Navbar from "@/app/components/navbar";
+import SiteTerminal from "@/app/components/site-terminal";
 import { ThemeProvider } from "@/components/theme-provider";
 
 // Rounded, friendly fonts: Fredoka for headings, Nunito for body text
@@ -43,6 +44,7 @@ export default function RootLayout({
                             var t = localStorage.getItem('theme');
                             var d = document.documentElement;
                             if (t === 'dark') { d.classList.add('dark'); d.style.colorScheme = 'dark'; }
+                            else if (t === 'terminal') { d.classList.add('terminal'); d.style.colorScheme = 'dark'; }
                             else { d.classList.remove('dark'); d.style.colorScheme = 'light'; }
                         } catch(e) { /* stay light */ }
                     })();
@@ -52,6 +54,7 @@ export default function RootLayout({
                 <ThemeProvider
                     attribute="class"
                     defaultTheme="light"
+                    themes={["light", "dark", "terminal"]}
                     enableSystem={false}
                     disableTransitionOnChange
                 >
@@ -65,6 +68,7 @@ export default function RootLayout({
                     <main id="main" className="flex flex-col flex-1">
                         {children}
                     </main>
+                    <SiteTerminal />
                 </ThemeProvider>
             </body>
         </html>
