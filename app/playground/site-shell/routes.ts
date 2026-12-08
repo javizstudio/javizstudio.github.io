@@ -54,4 +54,6 @@ export const ROUTES: Route[] = [
     { path: "/playground/how-things-work", icon: "🔧", title: "How Things Work", tag: "Kids", description: "Animated tour of aircon, phone, telescope, GPS and more." },
     { path: "/playground/packet-quest", icon: "📦", title: "Packet Quest", tag: "Coding", description: "Networking: layers, packets, TCP, UDP, DNS, NAT." },
     { path: "/playground/jwt-workshop", icon: "🪪", title: "JWT Workshop", tag: "Coding", description: "Real JWTs, attacks, and a safe axios login flow." },
+    { path: "/playground/vim-voyage", icon: "🦊", title: "Vim Voyage", tag: "Coding", description: "Learn Vim by playing: a fox, scrolls and text trials." },
+    { path: "/playground/emacs-dojo", icon: "🪶", title: "Emacs Dojo", tag: "Coding", description: "Learn Emacs keys in a simulated editor." },
 ];

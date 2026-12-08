@@ -78,6 +78,22 @@ const activities = [
         edge: "oklch(0.72 0.14 235)",
     },
     {
+        href: "/playground/vim-voyage",
+        icon: "🦊",
+        title: "Vim Voyage",
+        description: "Learn Vim by moving a fox with h j k l, then collect scrolls for w, f, dd, ciw, search, macros and more. 45 map and text-trial levels, a cheat sheet and a practice buffer.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.72 0.17 55)",
+    },
+    {
+        href: "/playground/emacs-dojo",
+        icon: "🪶",
+        title: "Emacs Dojo",
+        description: "Learn GNU Emacs in a simulated editor: kill and yank, search and replace, the mark, windows and buffers, keyboard macros, rectangles and M-x. 45 missions with a cheat sheet.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.62 0.17 295)",
+    },
+    {
         href: "/playground/tmux-dojo",
         icon: "🥋",
         title: "tmux Dojo",
