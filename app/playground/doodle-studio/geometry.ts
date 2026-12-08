@@ -249,3 +249,90 @@ export function shadeProgress(region: Shape, layers: Layer[], strokes: Pt[][]): 
     else if (first) why = first.cover < 0.04 ? `Now add ${DIRECTION_WORD(first.angle)} on top. Two directions make cross-hatching, which is darker.` : `Keep going: ${Math.round(first.cover * 100)}% shaded, you need ${Math.round(first.need * 100)}%. Put the lines closer together.`;
     return { layers: progress, aligned, outside, passed: why === "", why };
 }
+
+// ---------- a mirror line ----------
+// A "mirror" step: the child traces one half. The game draws the other half, reflected in a vertical line at x = axis.
+
+export const mirrorPt = (p: Pt, axis: number): Pt => [2 * axis - p[0], p[1]];
+
+/** The reflection of a shape in the vertical line x = axis */
+export function mirrorShape(s: Shape, axis: number): Shape {
+    const m = (pts: Pt[]) => pts.map((p) => mirrorPt(p, axis));
+    switch (s.k) {
+        case "line":
+            return { k: "line", a: mirrorPt(s.a, axis), b: mirrorPt(s.b, axis) };
+        case "rect":
+            return { ...s, x: 2 * axis - s.x - s.w };
+        case "ellipse":
+            return { ...s, cx: 2 * axis - s.cx };
+        case "poly":
+            return { k: "poly", pts: m(s.pts) };
+        case "path":
+            return { k: "path", pts: m(s.pts) };
+        case "curve":
+            return { k: "curve", pts: m(s.pts) };
+        case "arc":
+            // the point at angle t moves to angle (pi - t), so the start and the end swap places
+            return { ...s, cx: 2 * axis - s.cx, from: Math.PI - s.to, to: Math.PI - s.from };
+    }
+}
+
+// ---------- stippling: shading with dots ----------
+// A "stipple" step: the child taps or dabs dots inside a region. Dots that are closer together look darker, so the step
+// asks for a number of dots per 1000 square units. The dots must also be spread out evenly, not piled in one corner.
+
+export type Stipple = { region: Shape; /** dots wanted for every 1000 square units of the region */ density: number; tone: string };
+export type StippleResult = { dots: number; need: number; /** share of the region within reach of a dot, 0 to 1 */ spread: number; outside: number; lines: number; passed: boolean; why: string };
+
+/** a stroke this short (in drawing units) is a dab, not a line */
+export const DAB = 10;
+/** two dots closer than this count as one */
+export const SAME_SPOT = 6;
+const SPREAD_MIN = 0.8;
+
+export function areaOf(region: Shape): number {
+    const p = outline(region);
+    return Math.abs(p.reduce((n, q, i) => n + q[0] * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * q[1], 0)) / 2;
+}
+export const dotsNeeded = (region: Shape, density: number) => Math.max(6, Math.round((density * areaOf(region)) / 1000));
+/** the usual distance between neighbouring dots for a density */
+export const dotGap = (density: number) => Math.sqrt(1000 / density);
+
+export function stippleProgress(region: Shape, density: number, strokes: Pt[][]): StippleResult {
+    const poly = outline(region);
+    const b = bounds(poly);
+    const need = dotsNeeded(region, density);
+    const reach = dotGap(density) * 0.95;
+    const kept: Pt[] = [];
+    let outside = 0;
+    let lines = 0;
+    for (const stroke of strokes) {
+        const s = stroke.length > 1 ? resample(stroke, 3) : stroke;
+        if (!s.length) continue;
+        if (length(s) > DAB) {
+            lines++;
+            continue;
+        }
+        const p: Pt = [s.reduce((n, q) => n + q[0], 0) / s.length, s.reduce((n, q) => n + q[1], 0) / s.length];
+        if (!contains(poly, p)) outside++;
+        else if (!kept.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < SAME_SPOT)) kept.push(p);
+    }
+    let cells = 0;
+    let reached = 0;
+    for (let y = b.minY + 4; y < b.maxY; y += 8)
+        for (let x = b.minX + 4; x < b.maxX; x += 8) {
+            if (!contains(poly, [x, y])) continue;
+            cells++;
+            if (kept.some((q) => Math.hypot(q[0] - x, q[1] - y) <= reach)) reached++;
+        }
+    const spread = cells ? reached / cells : 0;
+    const total = strokes.length;
+    const outsideShare = kept.length + outside ? outside / (kept.length + outside) : 0;
+    let why = "";
+    if (!total) why = "Tap or dab little dots inside the shape. Closer dots look darker.";
+    else if (lines > Math.max(1, total * 0.25)) why = "Those are lines. For stippling, tap once for each dot, like tiny raindrops.";
+    else if (outsideShare > 0.35) why = "Many dots landed outside the shape. Keep them inside the dashes.";
+    else if (kept.length < need) why = `${kept.length} of ${need} dots. Add more dots, closer together, to make it darker.`;
+    else if (spread < SPREAD_MIN) why = "Spread your dots out evenly. Fill the empty gaps.";
+    return { dots: kept.length, need, spread, outside, lines, passed: why === "", why };
+}

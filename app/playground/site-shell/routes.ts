@@ -56,4 +56,7 @@ export const ROUTES: Route[] = [
     { path: "/playground/jwt-workshop", icon: "🪪", title: "JWT Workshop", tag: "Coding", description: "Real JWTs, attacks, and a safe axios login flow." },
     { path: "/playground/vim-voyage", icon: "🦊", title: "Vim Voyage", tag: "Coding", description: "Learn Vim by playing: a fox, scrolls and text trials." },
     { path: "/playground/emacs-dojo", icon: "🪶", title: "Emacs Dojo", tag: "Coding", description: "Learn Emacs keys in a simulated editor." },
+    { path: "/playground/space-station", icon: "🛰️", title: "Space Station", tag: "Kids", description: "Planets, the Moon, gravity, orbits and docking missions." },
+    { path: "/playground/body-quest", icon: "🫀", title: "Body Quest", tag: "Kids", description: "A hands-on tour of the human body." },
+    { path: "/playground/time-and-money", icon: "⏰", title: "Time and Money", tag: "Kids", description: "Clocks, calendars, coins and change." },
 ];

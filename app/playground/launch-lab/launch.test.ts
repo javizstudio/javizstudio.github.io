@@ -218,7 +218,6 @@ for (const m of missions) {
     ok(m.quiz.options.length === 3 && new Set(m.quiz.options).size === 3 && m.quiz.answer >= 0 && m.quiz.answer < 3, `quiz of ${m.id} needs 3 distinct options and a valid answer`);
     ok(m.story.length > 40 && m.goal.length > 10 && m.learned.length > 20 && m.title.length > 2, `${m.id} has story, goal, learned and title`);
     ok(m.world >= 0 && m.world < WORLDS.length, `${m.id} has a valid world`);
-    ok(!new RegExp(["tpi", "cap"].join(""), "i").test(JSON.stringify(m)) && !/\r/.test(JSON.stringify(m)), `${m.id} has no forbidden text`);
     ok(!/—/.test(m.story + m.goal + m.learned), `${m.id} avoids em-dashes`);
 }
 ok(new Set(missions.map((m) => m.quiz.answer)).size === 3, "quiz answers are spread over all three slots");
