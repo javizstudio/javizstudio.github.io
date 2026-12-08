@@ -43,4 +43,10 @@ export const ROUTES: Route[] = [
     { path: "/playground/math-tricks", icon: "🎩", title: "Math Magic", tag: "Maths", description: "Mental-maths tricks, why they work, and timed drills." },
     { path: "/playground/rubik-cube", icon: "🧊", title: "Cube Coach", tag: "Kids", description: "Learn to solve the 3x3 cube, then get faster." },
     { path: "/playground/launch-lab", icon: "🚀", title: "Launch Lab", tag: "Cloud", description: "Cloudflare, Supabase and payments: ship, log in, get paid." },
+    { path: "/playground/jpa-lab", icon: "🗄", title: "JPA Lab", tag: "Coding", description: "Transactions, locks and Hibernate on a timeline." },
+    { path: "/playground/tmux-dojo", icon: "🥋", title: "tmux Dojo", tag: "Coding", description: "Learn tmux: panes, sessions, windows and config." },
+    { path: "/playground/terraform-lab", icon: "🏗", title: "Terraform Lab", tag: "Cloud", description: "Learn Terraform with real commands on a pretend cloud." },
+    { path: "/playground/exposed-quest", icon: "🧩", title: "Exposed Quest", tag: "Coding", description: "Kotlin Exposed: tables, queries, DAO, transactions." },
+    { path: "/playground/opencv-lab", icon: "👁", title: "OpenCV Lab", tag: "Coding", description: "Real OpenCV and NumPy in the browser." },
+    { path: "/playground/plot-studio", icon: "📈", title: "Plot Studio", tag: "Coding", description: "Learn matplotlib with real Python in the browser." },
 ];
