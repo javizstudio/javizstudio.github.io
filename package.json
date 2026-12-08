@@ -51,6 +51,7 @@
     "test:space": "tsx app/playground/space-station/space.test.ts",
     "test:body": "tsx app/playground/body-quest/body.test.ts",
     "test:timemoney": "tsx app/playground/time-and-money/timemoney.test.ts",
+    "test:sysdesign": "tsx app/playground/system-design-lab/sysdesign.test.ts",
     "test:theme": "tsx lib/theme.test.ts",
     "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",

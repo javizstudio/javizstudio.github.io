@@ -59,4 +59,5 @@ export const ROUTES: Route[] = [
     { path: "/playground/space-station", icon: "🛰️", title: "Space Station", tag: "Kids", description: "Planets, the Moon, gravity, orbits and docking missions." },
     { path: "/playground/body-quest", icon: "🫀", title: "Body Quest", tag: "Kids", description: "A hands-on tour of the human body." },
     { path: "/playground/time-and-money", icon: "⏰", title: "Time and Money", tag: "Kids", description: "Clocks, calendars, coins and change." },
+    { path: "/playground/system-design-lab", icon: "🏗", title: "System Design Lab", tag: "Coding", description: "Build, load-test and break system designs." },
 ];

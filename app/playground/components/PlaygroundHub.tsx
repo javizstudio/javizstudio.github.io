@@ -70,6 +70,14 @@ const activities = [
         edge: "oklch(0.7 0.13 200)",
     },
     {
+        href: "/playground/system-design-lab",
+        icon: "🏗",
+        title: "System Design Lab",
+        description: "Drag servers, caches, queues and databases onto a board, send traffic, then trigger spikes and failures. 34 missions from one server to a URL shortener, chat and news feed, plus an interview mode.",
+        tags: ["Programming", "Cloud", "Path"],
+        edge: "oklch(0.72 0.14 250)",
+    },
+    {
         href: "/playground/jpa-lab",
         icon: "🗄",
         title: "JPA Lab",
