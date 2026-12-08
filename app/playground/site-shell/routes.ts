@@ -49,4 +49,9 @@ export const ROUTES: Route[] = [
     { path: "/playground/exposed-quest", icon: "🧩", title: "Exposed Quest", tag: "Coding", description: "Kotlin Exposed: tables, queries, DAO, transactions." },
     { path: "/playground/opencv-lab", icon: "👁", title: "OpenCV Lab", tag: "Coding", description: "Real OpenCV and NumPy in the browser." },
     { path: "/playground/plot-studio", icon: "📈", title: "Plot Studio", tag: "Coding", description: "Learn matplotlib with real Python in the browser." },
+    { path: "/playground/circuit-lab", icon: "⚡", title: "Circuit Lab", tag: "Kids", description: "Build circuits, measure volts and amps, learn Ohm's law." },
+    { path: "/playground/robo-lights", icon: "🤖", title: "Robo Lights", tag: "Kids", description: "Drag blocks to light up every bulb." },
+    { path: "/playground/how-things-work", icon: "🔧", title: "How Things Work", tag: "Kids", description: "Animated tour of aircon, phone, telescope, GPS and more." },
+    { path: "/playground/packet-quest", icon: "📦", title: "Packet Quest", tag: "Coding", description: "Networking: layers, packets, TCP, UDP, DNS, NAT." },
+    { path: "/playground/jwt-workshop", icon: "🪪", title: "JWT Workshop", tag: "Coding", description: "Real JWTs, attacks, and a safe axios login flow." },
 ];
