@@ -2,10 +2,17 @@
 // shapes, and each traced shape is redrawn in colour by rough.js. The last lessons are little story scenes.
 // All the characters are original (a "Little Wizard" with round glasses is NOT a licensed character).
 
-import type { Pt, Shade, Shape } from "./geometry";
+import type { Pt, Shade, Shape, Stipple } from "./geometry";
 import type { Style } from "./render";
 import { PEOPLE_WORLD, peopleLessons } from "./people";
+import { POSE_WORLD, poseLessons } from "./pose-lessons";
 import { WIZARD_WORLD, wizardLessons } from "./wizards";
+import { ANIMAL_WORLD, animalLessons } from "./animals";
+import { MIRROR_WORLD, mirrorLessons } from "./mirror";
+import { LETTER_WORLD, letterLessons } from "./lettering";
+import { BOX_WORLD, boxLessons } from "./boxes";
+import { PERSPECTIVE_WORLD, perspectiveLessons } from "./perspective";
+import { SHADING2_WORLD, shading2Lessons } from "./shading2";
 
 export type Step = {
     say: string;
@@ -14,6 +21,12 @@ export type Step = {
     style: Style;
     /** a shading step: the child shades a region with pencil lines instead of tracing a line */
     shade?: Shade;
+    /** a stippling step: the child taps dots inside a region. More dots close together look darker. */
+    stipple?: Stipple;
+    /** x of a mirror line: the game draws the reflection of the traced shapes (and extras) for the child */
+    mirror?: number;
+    /** every straight line of this step (traced or dashed) points at the lesson's vanishing point */
+    toVp?: boolean;
     /** small details (eyes, whiskers) need a more careful line, so the guide is checked more closely */
     fine?: boolean;
     /** small details drawn for the child once the step is traced (a face, spokes): too small to trace by hand */
@@ -25,11 +38,15 @@ export type Lesson = {
     id: string;
     world: number;
     icon: string;
+    /** practice lessons of a world that lists them in groups (the stick-figure poses): the group id */
+    group?: string;
     title: string;
     /** the drawing skill this lesson practises */
     skill: string;
     tip: string;
     steps: Step[];
+    /** the vanishing point of a perspective lesson */
+    vp?: Pt;
     story?: { title: string; /** [top line, bottom line] pairs for a meme caption */ captions: [string, string][] };
 };
 
@@ -40,6 +57,13 @@ export const WORLDS = [
     { icon: "✏️", title: "Pencil shading", blurb: "Make things look round and real with hatching: light, shade and the shadow on the ground." },
     { icon: "📖", title: "Draw a story", blurb: "Little pictures with a caption: reading, playing and magic." },
     WIZARD_WORLD,
+    ANIMAL_WORLD,
+    MIRROR_WORLD,
+    LETTER_WORLD,
+    BOX_WORLD,
+    PERSPECTIVE_WORLD,
+    SHADING2_WORLD,
+    POSE_WORLD,
     PEOPLE_WORLD,
 ] as const;
 
@@ -480,7 +504,14 @@ export const LESSONS: Lesson[] = [
         ],
     },
     ...wizardLessons(5),
-    ...peopleLessons(6),
+    ...animalLessons(6),
+    ...mirrorLessons(7),
+    ...letterLessons(8),
+    ...boxLessons(9),
+    ...perspectiveLessons(10),
+    ...shading2Lessons(11),
+    ...poseLessons(12),
+    ...peopleLessons(13),
 ];
 
 export const lessonsOf = (world: number) => LESSONS.filter((l) => l.world === world);
