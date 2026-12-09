@@ -234,7 +234,7 @@ const activities = [
         icon: "🎨",
         title: "Doodle Studio",
         description: "Learn to draw by tracing: lines, circles, faces, a book and a tree, then pencil shading (hatching, light and shadow), people in action (biking, swimming, studying, playing) and little story pictures (reading, playing together, a cute little wizard) with a funny meme caption. Hand-drawn look with rough.js.",
-        tags: ["Kids"],
+        tags: ["Kids", "Art"],
         edge: "oklch(0.78 0.14 20)",
     },
     {
@@ -525,12 +525,68 @@ const activities = [
         tags: ["Kids", "Maths"],
         edge: "oklch(0.72 0.15 300)",
     },
+    {
+        href: "/playground/sketch-academy",
+        icon: "✏️",
+        title: "Sketch Academy",
+        description: "A pencil-sketching course for teens and adults. Draw with a pencil that reacts to pressure and paper grain, then work through 42 drills on line, value, perspective, form, figure, texture and composition. Scores check accuracy, not art quality.",
+        tags: ["Art", "Path"],
+        edge: "oklch(0.55 0.02 260)",
+    },
+    {
+        href: "/playground/spring-security-lab",
+        icon: "🔐",
+        title: "Spring Security Lab",
+        description: "Edit a SecurityConfig and watch real requests walk the filter chain. 33 missions: matcher order, roles, BCrypt, JWT resource servers, CSRF, CORS and @PreAuthorize.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.62 0.17 255)",
+    },
+    {
+        href: "/playground/crypto-lab",
+        icon: "🗝️",
+        title: "Crypto Lab",
+        description: "Run SHA-256 round by round, forge a length-extension MAC, add elliptic-curve points, leak an ECDSA key from a reused nonce, and step through a real TLS 1.3 handshake.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.6 0.16 300)",
+    },
+    {
+        href: "/playground/jooq-quest",
+        icon: "🧱",
+        title: "jOOQ Quest",
+        description: "Write type-safe SQL in Java with jOOQ. See the SQL with its ? markers and bind values, run it on real SQLite, and check the result on hidden data.",
+        tags: ["Programming", "Data", "Path"],
+        edge: "oklch(0.62 0.15 250)",
+    },
+    {
+        href: "/playground/economy-sim",
+        icon: "💹",
+        title: "Economy Sim",
+        description: "Run a lemonade stand, clear a market, set interest rates as a central bank and trade between countries. 34 hands-on levels with sliders and charts.",
+        tags: ["Maths", "Data"],
+        edge: "oklch(0.72 0.15 160)",
+    },
+    {
+        href: "/playground/money-manager",
+        icon: "💰",
+        title: "Money Manager",
+        description: "Live your first years of adult life month by month: budget, build an emergency fund, beat debt and invest, with the maths shown. Educational, not financial advice.",
+        tags: ["Maths"],
+        edge: "oklch(0.72 0.17 150)",
+    },
+    {
+        href: "/playground/poker-school",
+        icon: "♠️",
+        title: "Poker School",
+        description: "Learn Texas Hold'em as a game of skill: hand rankings, outs, pot odds, position, bluffs and bankroll. Then play bots for play chips and see the maths of each decision.",
+        tags: ["Maths"],
+        edge: "oklch(0.55 0.15 150)",
+    },
 ];
 
 type View = "grid" | "list" | "icons";
 
 /** The tag chips, in this order. Tags not listed here are added at the end. */
-const TAG_ORDER = ["Kids", "Programming", "Data", "Path", "Maths", "Science", "Cloud", "Language", "Music", "Typing"];
+const TAG_ORDER = ["Kids", "Programming", "Data", "Path", "Maths", "Science", "Art", "Cloud", "Language", "Music", "Typing"];
 const TAGS = [...TAG_ORDER, ...activities.flatMap((a) => a.tags).filter((t) => !TAG_ORDER.includes(t))].filter((t, i, all) => all.indexOf(t) === i && activities.some((a) => a.tags.includes(t)));
 const TAG_ABOUT: Record<string, string> = { Path: "Step-by-step courses that take you from beginner to advanced" };
 

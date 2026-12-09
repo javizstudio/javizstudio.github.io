@@ -73,4 +73,11 @@ export const ROUTES: Route[] = [
     { path: "/playground/beat-maker", icon: "🥁", title: "Beat Maker", tag: "Kids", description: "Build loops on a step grid and learn rhythm." },
     { path: "/playground/story-studio", icon: "🎬", title: "Story Studio", tag: "Kids", description: "Animate cartoon friends with picture blocks." },
     { path: "/playground/logic-lab", icon: "🧩", title: "Logic Lab", tag: "Kids", description: "Sudoku, picture puzzles, mazes and clue grids." },
+    { path: "/playground/sketch-academy", icon: "✏️", title: "Sketch Academy", tag: "Art", description: "Pencil sketching course: line, value, form, figure." },
+    { path: "/playground/spring-security-lab", icon: "🔐", title: "Spring Security Lab", tag: "Coding", description: "Fix Spring Security configs and trace each request." },
+    { path: "/playground/crypto-lab", icon: "🗝️", title: "Crypto Lab", tag: "Coding", description: "SHA-256, AES, elliptic curves, certificates and TLS 1.3." },
+    { path: "/playground/jooq-quest", icon: "🧱", title: "jOOQ Quest", tag: "Coding", description: "Type-safe SQL in Java: joins, writes, transactions." },
+    { path: "/playground/economy-sim", icon: "💹", title: "Economy Sim", tag: "Maths", description: "Supply and demand, banks, GDP, interest rates, trade." },
+    { path: "/playground/money-manager", icon: "💰", title: "Money Manager", tag: "Maths", description: "Budget, save, repay debt and invest, month by month." },
+    { path: "/playground/poker-school", icon: "♠️", title: "Poker School", tag: "Maths", description: "Hold'em skill: odds, outs, EV, position and bots." },
 ];
