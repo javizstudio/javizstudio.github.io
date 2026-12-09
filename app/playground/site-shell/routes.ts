@@ -80,4 +80,6 @@ export const ROUTES: Route[] = [
     { path: "/playground/economy-sim", icon: "💹", title: "Economy Sim", tag: "Maths", description: "Supply and demand, banks, GDP, interest rates, trade." },
     { path: "/playground/money-manager", icon: "💰", title: "Money Manager", tag: "Maths", description: "Budget, save, repay debt and invest, month by month." },
     { path: "/playground/poker-school", icon: "♠️", title: "Poker School", tag: "Maths", description: "Hold'em skill: odds, outs, EV, position and bots." },
+    { path: "/playground/bitcoin-lab", icon: "🪙", title: "Bitcoin Lab", tag: "Coding", description: "How Bitcoin works: hashes, keys, mining, consensus." },
+    { path: "/playground/farm-planner", icon: "🚜", title: "Farm Planner", tag: "Maths", description: "Time management and scheduling on a farm." },
 ];

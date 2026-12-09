@@ -581,6 +581,22 @@ const activities = [
         tags: ["Maths"],
         edge: "oklch(0.55 0.15 150)",
     },
+    {
+        href: "/playground/bitcoin-lab",
+        icon: "🪙",
+        title: "Bitcoin Lab",
+        description: "Learn how Bitcoin really works: hashes, Merkle trees, keys and addresses, UTXO transactions, mining and consensus. Mine a block, build a transaction, simulate a fork and spot the scams. Education, not investment advice.",
+        tags: ["Programming", "Path"],
+        edge: "oklch(0.75 0.16 70)",
+    },
+    {
+        href: "/playground/farm-planner",
+        icon: "🚜",
+        title: "Farm Planner",
+        description: "Plan a farm's day and week on a timeline. Learn priorities, deadlines, the critical path, sharing one tractor, and replanning when it rains.",
+        tags: ["Maths"],
+        edge: "oklch(0.72 0.17 140)",
+    },
 ];
 
 type View = "grid" | "list" | "icons";

@@ -72,6 +72,8 @@
     "test:econ": "tsx app/playground/economy-sim/econ.test.ts",
     "test:money": "tsx app/playground/money-manager/money.test.ts",
     "test:poker": "tsx app/playground/poker-school/poker.test.ts",
+    "test:bitcoin": "tsx app/playground/bitcoin-lab/bitcoin.test.ts",
+    "test:farm": "tsx app/playground/farm-planner/farm.test.ts",
     "test:theme": "tsx lib/theme.test.ts",
     "test:dspy": "tsx app/playground/ds-python/missions.test.ts",
     "test:ds": "tsx app/playground/ds-lab/ds.test.ts",
