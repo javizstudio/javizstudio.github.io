@@ -100,4 +100,11 @@ export const ROUTES: Route[] = [
     { path: "/playground/rock-lab", icon: "🪨", title: "Rock Lab", tag: "Kids", description: "Layers, rocks, minerals, quakes and moving continents." },
     { path: "/playground/kana-dojo", icon: "🥋", title: "Kana Dojo", tag: "Language", description: "Read and write hiragana and katakana." },
     { path: "/playground/morse-code", icon: "📡", title: "Morse Code", tag: "Language", description: "Learn dots and dashes: listen, tap, flash, decode." },
+    { path: "/playground/compose-lab", icon: "🐙", title: "Compose Lab", tag: "Cloud", description: "Docker Compose and CI/CD pipelines, fixed by hand." },
+    { path: "/playground/security-lab", icon: "🛡", title: "Security Lab", tag: "Coding", description: "Fix a fake web app, spot phishing, defend like a pro." },
+    { path: "/playground/map-projections", icon: "🌍", title: "Map Lab", tag: "Kids", description: "Map projections, true size, great circles, time zones." },
+    { path: "/playground/kotlin-quest", icon: "🟣", title: "Kotlin Quest", tag: "Coding", description: "Learn Kotlin by writing it, from basics to coroutines." },
+    { path: "/playground/game-engine-lab", icon: "🎮", title: "Game Engine Lab", tag: "Coding", description: "Make 2D web games in TypeScript, draw SVG art, ship to Pages." },
+    { path: "/playground/gesture-lab", icon: "🤟", title: "Gesture Lab", tag: "Kids", description: "Hand signs worldwide, and teach a computer to read hands." },
+    { path: "/playground/svg-art-studio", icon: "🎨", title: "SVG Art Studio", tag: "Art", description: "Draw SVG game art, then play a game made from it." },
 ];
