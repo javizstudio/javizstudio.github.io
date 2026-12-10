@@ -1,0 +1,30 @@
+# Logarithms — the inverse of exponentiation.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Logarithms"
+
+formula "2^x = 8" at 0, 3 size 56 as q
+say "Two to what power equals eight?"
+
+change q to "\log_2 8 = x"
+say "The logarithm asks: what is the exponent?"
+
+change q to "\log_2 8 = 3"
+box q
+say "Because two cubed is eight."
+
+axes x from 0 to 8, y from -1 to 4 plain
+plot f(x) = log(x) / log(2) blue
+label f "log₂(x)"
+plot g(x) = 2^x / 2 red from 0 to 3
+label g "2ˣ"
+say "The logarithm is the mirror image of the exponential."
+
+formula "\log(ab) = \log a + \log b" at 0, -3 size 32
+formula "\log(a^n) = n \log a" at 0, -4 size 32
+formula "\log_b a = \frac{\ln a}{\ln b}" at 0, -5 size 32 as rules
+say "Multiplication becomes addition. Powers become multiplication."
+box rules
+flash q

@@ -1,0 +1,36 @@
+# Entropy — disorder always increases.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Entropy"
+
+```js
+const { balls, run } = await importPlugin("physics");
+balls("w", {
+  floor: -3, walls: [-4, 4],
+  bodies: [
+    { pos: [-1, 2], vel: [2, 1], radius: 0.2, color: "red" },
+    { pos: [-0.5, 2.5], vel: [-1, 2], radius: 0.2, color: "red" },
+    { pos: [0, 2], vel: [1, -1], radius: 0.2, color: "blue" },
+    { pos: [0.5, 2.5], vel: [-2, 0], radius: 0.2, color: "blue" },
+    { pos: [1, 2], vel: [0, 3], radius: 0.2, color: "green" },
+    { pos: [-1.5, 1], vel: [1.5, 1.5], radius: 0.2, color: "green" },
+  ],
+});
+play({ runTime: 5 }, run("w", 5));
+```
+
+say "Particles spread out. Order becomes disorder."
+
+formula "\Delta S \geq 0" at 0, -4 size 64 as law
+say "The second law of thermodynamics. Entropy never decreases."
+box law
+
+formula "S = k_B \ln \Omega" at 0, -6 size 40 as boltzmann
+say "Boltzmann's formula. Entropy counts the number of possible arrangements."
+box boltzmann
+
+text "Ice melts. Coffee cools. Time has a direction." at 0, -8 size 22
+say "Entropy is the arrow of time."
+flash law

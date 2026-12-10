@@ -1,0 +1,27 @@
+# Determinant — how a matrix scales area.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Determinants"
+
+grid
+square size 2 blue at 1, 1 as unit
+say "A unit square. Area equals 1."
+
+formula "A = \begin{pmatrix} 2 & 1 \\\\ 0 & 3 \end{pmatrix}" at 0, -2 size 36 as mat
+say "Apply this matrix transformation."
+
+polygon 0,0 4,0 5,3 1,3 filled green as transformed
+say "The square becomes a parallelogram. The area changed."
+
+formula "\det(A) = ad - bc" at 0, -4.5 size 40 as eq
+change eq to "\det(A) = 2 \times 3 - 1 \times 0 = 6"
+box eq
+say "The determinant is 6. The area scaled by a factor of 6."
+
+text "det > 0 → preserves orientation" at 0, -7 size 22 green
+text "det < 0 → flips orientation" at 0, -7.7 size 22 red
+text "det = 0 → collapses to a line" at 0, -8.4 size 22 yellow
+say "Zero determinant means the matrix is not invertible. Information is lost."
+flash eq

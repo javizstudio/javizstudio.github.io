@@ -1,0 +1,31 @@
+# Dot Product — projection and similarity.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Dot Product"
+
+grid
+vector 4, 1 blue as a
+label a "\vec{a}" below
+vector 1, 3 green as b
+label b "\vec{b}" left
+say "Two vectors. How aligned are they?"
+
+line from 0,0 to 1, 0.25 red as proj
+label proj "proj" below
+say "The dot product measures how much one vector points along the other."
+
+formula "\vec{a} \cdot \vec{b} = a_x b_x + a_y b_y" at 0, -2 size 36 as eq
+change eq to "= 4 \times 1 + 1 \times 3 = 7"
+box eq
+
+formula "\vec{a} \cdot \vec{b} = |\vec{a}||\vec{b}|\cos\theta" at 0, -4 size 32 as geo
+say "Geometrically: magnitudes times the cosine of the angle between them."
+box geo
+
+text "Perpendicular → dot = 0" at 0, -6 size 24 yellow
+text "Same direction → dot > 0" at 0, -6.7 size 24 green
+text "Opposite → dot < 0" at 0, -7.4 size 24 red
+say "The dot product tells you similarity. Zero means perpendicular."
+flash eq

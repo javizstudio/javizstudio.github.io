@@ -1,0 +1,31 @@
+# Orbital Mechanics — planets orbiting a star.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Kepler's Laws"
+
+```js
+const { orbits, run } = await importPlugin("physics");
+const { trace } = await importPlugin("core");
+orbits("o", {
+  bodies: [
+    { pos: [0, 0], mass: 30, radius: 0.4, color: "gold" },
+    { pos: [2.5, 0], vel: [0, 3], mass: 0.01, color: "blue" },
+    { pos: [-4, 0], vel: [0, -2], mass: 0.01, color: "red" },
+  ],
+});
+trace("t1", "o/b1", { color: "blue" });
+trace("t2", "o/b2", { color: "red" });
+play({ runTime: 8 }, run("o", 8));
+```
+
+say "Planets sweep equal areas in equal times."
+
+formula "T^2 \propto a^3" at 0, -4 size 56 as kepler
+say "The square of the period is proportional to the cube of the orbit size."
+box kepler
+
+formula "F = \frac{Gm_1 m_2}{r^2}" at 0, -6 size 40 as gravity
+say "All from Newton's law of gravitation."
+flash gravity

@@ -1,0 +1,30 @@
+# Limits — approaching but never arriving.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Limits"
+
+axes x from 0 to 6, y from 0 to 2 plain
+plot f(x) = 1 - 1/(x+1) blue
+label f
+line from 0, 1 to 6, 1 red as asymptote
+label asymptote "y = 1" right
+say "The curve gets closer and closer to 1 but never touches it."
+
+dot on f at x = 0.5 yellow radius 0.1 as p
+move p to x = 5 over 3s
+say "As x grows, f of x approaches 1."
+
+formula "\lim_{x \to \infty} \left(1 - \frac{1}{x+1}\right) = 1" at 0, -2 size 32 as eq
+box eq
+
+hide f and asymptote and p
+formula "\lim_{x \to 0} \frac{\sin x}{x} = 1" at 0, 0.5 size 48 as famous1
+say "The most famous limit in calculus."
+box famous1
+
+formula "\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e" at 0, -2 size 36 as famous2
+say "This one defines the number e."
+box famous2
+flash famous1

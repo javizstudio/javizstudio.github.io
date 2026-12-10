@@ -1,0 +1,29 @@
+# Complex Numbers — rotation, Euler's formula, and the unit circle.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Complex Numbers"
+
+axes x from -2 to 2, y from -2 to 2 plain
+circle radius 1.5 at 0, 0 as unit
+say "The unit circle in the complex plane."
+
+dot at 1.5, 0 yellow radius 0.1 as z
+label z "1" right
+trace z
+
+move z along unit over 4s linear
+say "Multiplying by i rotates 90 degrees counterclockwise."
+
+hide z and unit
+formula "e^{i\theta} = \cos\theta + i\sin\theta" at 0, 1 size 48 as euler
+say "Euler's formula connects exponentials to rotation."
+box euler
+
+formula "z = r \cdot e^{i\theta}" at 0, -1.5 size 40
+say "Any complex number is a distance and an angle."
+
+formula "i^2 = -1" at 0, -3.5 size 56 as i2
+say "The imaginary unit squared is negative one. That is the whole trick."
+flash i2

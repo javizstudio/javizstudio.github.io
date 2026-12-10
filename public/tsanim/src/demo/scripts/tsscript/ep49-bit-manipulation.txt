@@ -1,0 +1,36 @@
+# Bit Manipulation — thinking in ones and zeros.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Bit Manipulation"
+
+formula "13 = 1101_2" at 0, 3 size 48 as bin
+say "Every number is bits. 13 is 1101 in binary."
+
+formula "13 \mathbin{\&} 10 = 1101 \mathbin{\&} 1010 = 1000 = 8" at 0, 1 size 24 as and_op
+say "AND: both bits must be 1."
+
+formula "13 \mathbin{|} 10 = 1101 \mathbin{|} 1010 = 1111 = 15" at 0, -0.5 size 24 as or_op
+say "OR: either bit is 1."
+
+formula "13 \oplus 10 = 1101 \oplus 1010 = 0111 = 7" at 0, -2 size 24 as xor_op
+say "XOR: bits differ."
+
+code python at 0, -4.5 as src:
+  # Check if n is power of 2
+  def is_power_of_2(n):
+      return n > 0 and (n & (n - 1)) == 0
+
+  # Count set bits
+  def count_bits(n):
+      count = 0
+      while n:
+          count += n & 1
+          n >>= 1
+      return count
+
+formula "n \mathbin{\&} (n-1)" at 0, -8 size 48 as trick
+say "This clears the lowest set bit. If the result is zero, n is a power of 2."
+box trick
+flash bin

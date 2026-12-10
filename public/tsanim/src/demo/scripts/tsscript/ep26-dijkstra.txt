@@ -1,0 +1,36 @@
+# Dijkstra's Algorithm — shortest path in a weighted graph.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Dijkstra's Algorithm"
+
+graph A-B 4, A-C 2, B-D 5, C-B 1, C-E 3, D-F 2, E-D 1, E-F 6 as g at 0, 1.5 radius 2.5
+say "A weighted graph. Find the shortest path from A to F."
+
+highlight g A green
+say "Start at A. Distance zero."
+
+walk g A C
+say "A to C costs 2. Cheapest neighbor."
+
+walk g C B
+say "C to B costs 1. Total: 3."
+
+walk g C E
+say "C to E costs 3. Total: 5."
+
+walk g E D
+say "E to D costs 1. Total: 6."
+
+walk g D F
+highlight g F red
+say "D to F costs 2. Total: 8. Shortest path found."
+
+formula "A \to C \to E \to D \to F = 8" at 0, -3 size 32 as path
+box path
+
+formula "O((V + E) \log V)" at 0, -5 size 36 as big_o
+say "With a priority queue, Dijkstra runs in V plus E log V."
+box big_o
+flash path

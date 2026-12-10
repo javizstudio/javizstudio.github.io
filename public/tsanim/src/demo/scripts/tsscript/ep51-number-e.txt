@@ -1,0 +1,29 @@
+# The Number e — growth that grows itself.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "The Number e"
+
+formula "e = 2.71828182845\ldots" at 0, 3 size 36 as val
+say "e is the base of natural growth."
+
+axes x from 0 to 3, y from 0 to 8 plain
+plot f(x) = exp(x) blue
+label f "eˣ"
+say "The exponential function. Its slope equals its value."
+
+formula "\frac{d}{dx} e^x = e^x" at 0, -1.5 size 48 as deriv
+box deriv
+say "The only function that is its own derivative."
+
+formula "e = \lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n" at 0, -4 size 32 as limit
+say "Compound interest. More compounding approaches e."
+
+formula "e = \sum_{n=0}^{\infty} \frac{1}{n!} = 1 + 1 + \frac{1}{2} + \frac{1}{6} + \cdots" at 0, -6 size 24 as series
+say "Also the sum of inverse factorials."
+box series
+
+text "Growth, decay, probability, calculus" at 0, -8 size 22
+say "e is everywhere. As fundamental as pi."
+flash deriv

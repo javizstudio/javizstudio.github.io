@@ -1,0 +1,28 @@
+# Fourier Transform — any signal is a sum of sine waves.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Fourier Transform"
+
+axes x from 0 to 6, y from -2 to 2 plain
+plot f(x) = sin(x) blue
+label f "sin(x)"
+say "Start with a simple sine wave."
+
+plot g(x) = sin(3x) / 3 green
+label g "sin(3x)/3"
+say "Add a higher frequency."
+
+plot h(x) = sin(x) + sin(3x)/3 red
+label h "sum"
+say "The sum starts to look like a square wave."
+
+hide f and g and h
+formula "f(t) = \sum_{n=1}^{\infty} \frac{\sin((2n-1)t)}{2n-1}" at 0, 0 size 40 as eq
+say "Infinite sine waves make a perfect square wave."
+box eq
+
+formula "\hat{f}(\omega) = \int_{-\infty}^{\infty} f(t)\, e^{-i\omega t}\, dt" at 0, -3 size 36 as ft
+say "The Fourier transform decomposes any signal into frequencies."
+flash ft

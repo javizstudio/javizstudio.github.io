@@ -1,0 +1,40 @@
+# Stack — last in, first out.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Stacks"
+
+stack as s at 0, 2
+push "A" onto s
+push "B" onto s
+push "C" onto s
+say "Push A, B, C. C is on top."
+
+pop s
+say "Pop. C comes off first. Last in, first out."
+pop s
+say "Pop again. B."
+pop s
+say "Pop. A. Stack is empty."
+
+text "Classic problem: valid parentheses" at 0, -1 size 24
+text "( [ { } ] )" at 0, -2 size 36 green
+text "( [ { ] } )" at 0, -2.8 size 36 red
+
+code python at 0, -4.5 as src:
+  def is_valid(s):
+      stack = []
+      pairs = {')':'(', ']':'[', '}':'{'}
+      for c in s:
+          if c in '([{':
+              stack.append(c)
+          elif not stack or stack.pop() != pairs[c]:
+              return False
+      return len(stack) == 0
+
+say "Open bracket: push. Close bracket: pop and check match."
+
+text "Push/Pop: O(1) · Peek: O(1)" at 0, -8.5 size 24 yellow
+say "Stacks power undo, back buttons, and every function call."
+flash s

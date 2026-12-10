@@ -1,0 +1,32 @@
+# Doppler Effect — why ambulance sirens change pitch.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Doppler Effect"
+
+dot at -4, 0 red radius 0.3 as src
+label src "🚑" above
+circle radius 1 at -4, 0 as w1
+circle radius 2 at -4, 0 as w2
+circle radius 3 at -4, 0 as w3
+say "A source emits sound waves in all directions."
+
+together over 2s:
+  move src to 2, 0
+  move w1 to -1, 0
+  move w2 to -2, 0
+  move w3 to -3, 0
+say "When the source moves, waves compress in front and stretch behind."
+
+text "Approaching → higher pitch" at 0, -2 size 24 green
+text "Receding → lower pitch" at 0, -2.8 size 24 red
+say "Compressed waves mean higher frequency. Stretched means lower."
+
+formula "f' = f \frac{v \pm v_o}{v \mp v_s}" at 0, -4.5 size 36 as eq
+box eq
+say "The observed frequency depends on the speeds of source and observer."
+
+text "Also works with light → redshift / blueshift" at 0, -7 size 22
+say "Astronomers use the Doppler effect to measure how fast galaxies move."
+flash eq

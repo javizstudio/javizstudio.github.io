@@ -1,0 +1,42 @@
+# Quick Sort — pick a pivot, partition, recurse.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Quick Sort"
+
+array 6 3 8 1 5 2 7 4 as a at 0, 3
+say "Unsorted. Pick the last element as pivot."
+
+highlight a 7 yellow
+label a "pivot = 4" below
+say "Everything less than 4 goes left. Greater goes right."
+
+array 3 1 2 as left at -2, 0.5
+array 4 as pivot at 0, 0.5
+array 6 8 5 7 as right at 2, 0.5
+say "Partition done. Recurse on each half."
+
+array 1 2 3 4 5 6 7 8 as sorted at 0, -1.5
+say "After all partitions resolve, the array is sorted."
+highlight sorted 0 green
+highlight sorted 1 green
+highlight sorted 2 green
+highlight sorted 3 green
+highlight sorted 4 green
+highlight sorted 5 green
+highlight sorted 6 green
+highlight sorted 7 green
+
+code python at 0, -4 as src:
+  def quicksort(arr, lo, hi):
+      if lo >= hi: return
+      pivot = partition(arr, lo, hi)
+      quicksort(arr, lo, pivot - 1)
+      quicksort(arr, pivot + 1, hi)
+
+formula "O(n \log n) \text{ average}" at 0, -7.5 size 36 as avg
+formula "O(n^2) \text{ worst case}" at 0, -8.5 size 28 red
+say "Average n log n. Worst case n squared if pivot is always the smallest."
+box avg
+flash sorted

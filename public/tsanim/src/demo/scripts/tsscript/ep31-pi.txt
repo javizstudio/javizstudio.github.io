@@ -1,0 +1,28 @@
+# Pi — the ratio that never ends.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "What is π?"
+
+circle radius 2 blue at 0, 1 as c
+line from -2, 1 to 2, 1 red as diam
+brace diam below "d"
+say "A circle. The diameter is a straight line through the center."
+
+dot at 2, 1 yellow radius 0.1 as p
+trace p
+move p along c over 3s linear
+say "The circumference is how far you walk around the edge."
+
+formula "C = \pi d" at 0, -2 size 56 as eq
+say "The circumference is always pi times the diameter. Always."
+box eq
+
+formula "\pi = 3.14159265358979\ldots" at 0, -4 size 28 as digits
+say "Pi never repeats. Never terminates. An irrational number."
+
+formula "A = \pi r^2" at 0, -5.5 size 48 as area
+say "Area of a circle. Pi shows up everywhere."
+box area
+flash eq

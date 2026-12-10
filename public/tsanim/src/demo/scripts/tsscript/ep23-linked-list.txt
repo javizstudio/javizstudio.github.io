@@ -1,0 +1,35 @@
+# Linked List — nodes connected by pointers.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Linked List"
+
+graph A-B 0, B-C 0, C-D 0 as ll at 0, 2 radius 2
+say "Four nodes. Each points to the next."
+highlight ll A green
+say "Head is the entry point. Follow the arrows."
+
+walk ll A B C D
+say "Traversal: O(n). You must walk node by node."
+
+code python at 0, -2 as src:
+  class Node:
+      def __init__(self, val):
+          self.val = val
+          self.next = None
+
+  # Insert at head: O(1)
+  new_node.next = head
+  head = new_node
+
+  # Search: O(n)
+  while curr:
+      if curr.val == target: return
+      curr = curr.next
+
+text "Insert at head: O(1)" at 0, -6 size 24 green
+text "Search: O(n)" at 0, -6.7 size 24 yellow
+text "No random access" at 0, -7.4 size 24 red
+say "Fast inserts, slow lookups. The opposite of arrays."
+flash ll

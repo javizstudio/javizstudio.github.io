@@ -1,0 +1,37 @@
+# Eigenvalues — the directions a matrix doesn't rotate.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Eigenvalues"
+
+grid
+vector 2, 1 blue as v
+label v "\vec{v}" right
+say "A vector. Now multiply it by a matrix."
+
+formula "A = \begin{pmatrix} 2 & 1 \\\\ 1 & 2 \end{pmatrix}" at 0, -1.5 size 36 as mat
+
+vector 5, 3 red as av
+label av "A\vec{v}" right
+say "The result points in a different direction. Rotated and scaled."
+
+hide v and av
+vector 1, 1 green as eigen
+label eigen "\vec{v}_1" right
+say "But some special vectors only get scaled, not rotated."
+
+vector 3, 3 yellow as scaled
+label scaled "\lambda\vec{v}_1" right
+say "These are eigenvectors. The scale factor is the eigenvalue."
+
+formula "A\vec{v} = \lambda\vec{v}" at 0, -4 size 56 as eq
+box eq
+say "A times v equals lambda times v. That is the eigenvalue equation."
+
+formula "\det(A - \lambda I) = 0" at 0, -6 size 36 as char
+say "Solve this to find the eigenvalues."
+box char
+
+formula "\lambda_1 = 3, \quad \lambda_2 = 1" at 0, -7.5 size 36 as vals
+flash vals

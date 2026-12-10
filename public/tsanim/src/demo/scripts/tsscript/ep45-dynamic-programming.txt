@@ -1,0 +1,37 @@
+# Dynamic Programming — solve it once, remember forever.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Dynamic Programming"
+
+text "How many ways to climb n stairs?" at 0, 3.5 size 28
+text "You can take 1 or 2 steps at a time." at 0, 2.7 size 24
+
+array 1 1 2 3 5 8 as dp at 0, 1
+label dp "dp[i]" above
+say "dp of i equals dp of i minus 1 plus dp of i minus 2."
+
+formula "dp[i] = dp[i-1] + dp[i-2]" at 0, -0.5 size 36 as eq
+box eq
+say "The same recurrence as Fibonacci."
+
+code python at 0, -3 as brute:
+  # Brute force: O(2^n)
+  def climb(n):
+      if n <= 1: return 1
+      return climb(n-1) + climb(n-2)
+
+code python at 0, -6 as fast:
+  # DP: O(n)
+  def climb(n):
+      dp = [0] * (n + 1)
+      dp[0] = dp[1] = 1
+      for i in range(2, n + 1):
+          dp[i] = dp[i-1] + dp[i-2]
+      return dp[n]
+
+text "Brute force: O(2ⁿ) → DP: O(n)" at 0, -9 size 24 yellow
+say "Overlapping subproblems. Solve each once. Store the result."
+box eq
+flash dp
