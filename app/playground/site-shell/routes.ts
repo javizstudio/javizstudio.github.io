@@ -82,4 +82,11 @@ export const ROUTES: Route[] = [
     { path: "/playground/poker-school", icon: "♠️", title: "Poker School", tag: "Maths", description: "Hold'em skill: odds, outs, EV, position and bots." },
     { path: "/playground/bitcoin-lab", icon: "🪙", title: "Bitcoin Lab", tag: "Coding", description: "How Bitcoin works: hashes, keys, mining, consensus." },
     { path: "/playground/farm-planner", icon: "🚜", title: "Farm Planner", tag: "Maths", description: "Time management and scheduling on a farm." },
+    { path: "/playground/java-concurrency", icon: "🧵", title: "Java Concurrency Lab", tag: "Coding", description: "Find lost updates, stale reads and deadlocks by trying every thread interleaving." },
+    { path: "/playground/stats-lab", icon: "📊", title: "Stats Lab", tag: "Maths", description: "Statistics for data work: distributions, confidence intervals, A/B tests and common traps." },
+    { path: "/playground/sheet-school", icon: "📗", title: "Sheet School", tag: "Coding", description: "Learn spreadsheet formulas, lookups, pivot tables and charts in a working grid." },
+    { path: "/playground/history-time-machine", icon: "⏳", title: "History Time Machine", tag: "Kids", description: "Place events on a zoomable timeline from the Big Bang to the Moon landing." },
+    { path: "/playground/ear-trainer", icon: "👂", title: "Ear Trainer", tag: "Music", description: "Music theory and ear training: intervals, chords, melody and rhythm dictation." },
+    { path: "/playground/house-architect", icon: "🏠", title: "House Architect", tag: "Maths", description: "Design houses: roofs, beams, floor plans, sun and climate." },
+    { path: "/playground/knot-school", icon: "🪢", title: "Knot School", tag: "Kids", description: "Learn, spot, pick and tie the most useful knots." },
 ];
