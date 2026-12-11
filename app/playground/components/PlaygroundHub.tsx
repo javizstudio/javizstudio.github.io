@@ -797,6 +797,38 @@ const activities = [
         tags: ["Art", "Programming", "Kids"],
         edge: "oklch(0.72 0.17 340)",
     },
+    {
+        href: "/playground/times-tables",
+        icon: "✖️",
+        title: "Times Tables Fun",
+        description: "Learn the 1 to 12 times tables with pictures, hops and a friendly car race. Facts you miss come back sooner, facts you know come back later.",
+        tags: ["Kids", "Maths"],
+        edge: "oklch(0.75 0.17 305)",
+    },
+    {
+        href: "/playground/inventors",
+        icon: "📖",
+        title: "Inventors Storybook",
+        description: "30 short picture stories about who invented the wheel, paper, the telephone, the web and more. Watch each machine work, win stickers, and match inventors to inventions.",
+        tags: ["Kids", "Science"],
+        edge: "oklch(0.8 0.13 85)",
+    },
+    {
+        href: "/playground/origami",
+        icon: "🦢",
+        title: "Origami School",
+        description: "Fold a cup, a plane, a frog, a fortune teller and a crane with animated step-by-step diagrams. Learn valley and mountain folds, then quiz yourself on lines and arrows.",
+        tags: ["Kids", "Art"],
+        edge: "oklch(0.72 0.14 20)",
+    },
+    {
+        href: "/playground/simple-machines",
+        icon: "🛠️",
+        title: "Simple Machines",
+        description: "Help Bolt the robot balance seesaws, haul a cart up a ramp, count pulley ropes, mesh gears and build a chain reaction that rings a bell. 32 levels with real lever, pulley, ramp and gear maths.",
+        tags: ["Kids", "Science"],
+        edge: "oklch(0.72 0.17 55)",
+    },
 ];
 
 type View = "grid" | "list" | "icons";

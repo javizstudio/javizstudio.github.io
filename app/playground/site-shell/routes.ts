@@ -107,4 +107,8 @@ export const ROUTES: Route[] = [
     { path: "/playground/game-engine-lab", icon: "🎮", title: "Game Engine Lab", tag: "Coding", description: "Make 2D web games in TypeScript, draw SVG art, ship to Pages." },
     { path: "/playground/gesture-lab", icon: "🤟", title: "Gesture Lab", tag: "Kids", description: "Hand signs worldwide, and teach a computer to read hands." },
     { path: "/playground/svg-art-studio", icon: "🎨", title: "SVG Art Studio", tag: "Art", description: "Draw SVG game art, then play a game made from it." },
+    { path: "/playground/times-tables", icon: "✖️", title: "Times Tables Fun", tag: "Kids", description: "Pictures, hops and a car race to learn the tables." },
+    { path: "/playground/inventors", icon: "📖", title: "Inventors Storybook", tag: "Kids", description: "Picture stories of great inventions, with stickers." },
+    { path: "/playground/origami", icon: "🦢", title: "Origami School", tag: "Kids", description: "Fold paper models step by step with animated diagrams." },
+    { path: "/playground/simple-machines", icon: "🛠️", title: "Simple Machines", tag: "Kids", description: "Levers, pulleys, ramps, gears and a bell to ring." },
 ];
