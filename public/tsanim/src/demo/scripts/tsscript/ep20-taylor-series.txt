@@ -1,0 +1,33 @@
+# Taylor Series — approximating any function with polynomials.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Taylor Series"
+
+axes x from -4 to 4, y from -2 to 4 plain
+plot f(x) = sin(x) blue
+label f "sin(x)"
+say "The sine function. Can we build it from polynomials?"
+
+plot t1(x) = x green
+label t1 "x"
+say "First term: just x. Close near zero."
+
+change t1 to t3(x) = x - x^3/6
+say "Add the cubic term. Better."
+
+change t1 to t5(x) = x - x^3/6 + x^5/120
+say "Add the fifth power. Almost perfect."
+
+change t1 to t7(x) = x - x^3/6 + x^5/120 - x^7/5040
+say "Seven terms. Nearly indistinguishable."
+
+hide t1
+formula "\sin(x) = \sum_{n=0}^{\infty} \frac{(-1)^n x^{2n+1}}{(2n+1)!}" at 0, -2 size 32 as eq
+say "Infinite terms give the exact function. Polynomials can do anything."
+box eq
+
+formula "e^x = \sum_{n=0}^{\infty} \frac{x^n}{n!}" at 0, -4 size 32 as ex
+say "Same idea works for e to the x, cosine, logarithms, everything."
+flash eq

@@ -1,0 +1,23 @@
+# E = mc² — mass-energy equivalence.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Mass-Energy Equivalence"
+
+formula "E = mc^2" at 0, 1 size 96 as eq
+say "The most famous equation in physics."
+wait 1
+
+text "E — energy (joules)" at 0, -1.5 size 28 fading
+text "m — mass (kilograms)" at 0, -2.3 size 28 fading
+text "c — speed of light" at 0, -3.1 size 28 fading
+say "A tiny amount of mass contains enormous energy."
+
+formula "c = 3 \times 10^8 \text{ m/s}" at 0, -4.5 size 32
+formula "1\text{ kg} \to 9 \times 10^{16} \text{ J}" at 0, -5.5 size 32 as result
+say "One kilogram of matter equals 90 quadrillion joules."
+box result
+
+flash eq
+say "That is the energy of 21 megatons of TNT. From one kilogram."

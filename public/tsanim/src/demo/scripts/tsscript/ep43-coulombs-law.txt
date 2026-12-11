@@ -1,0 +1,27 @@
+# Coulomb's Law — the force between charges.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Coulomb's Law"
+
+dot at -2, 0 red radius 0.3 as q1
+label q1 "+q₁" below
+dot at 2, 0 blue radius 0.3 as q2
+label q2 "-q₂" below
+arrow from -1.5, 0 to 1.5, 0 yellow as force
+say "Opposite charges attract. Like charges repel."
+
+formula "F = k\frac{q_1 q_2}{r^2}" at 0, -2.5 size 48 as coulomb
+box coulomb
+say "Force is proportional to both charges, inversely proportional to distance squared."
+
+formula "k = 8.99 \times 10^9 \text{ N·m²/C²}" at 0, -5 size 24
+
+text "Double the distance → ¼ the force" at 0, -6.5 size 24 yellow
+text "Double a charge → double the force" at 0, -7.2 size 24 yellow
+say "Same inverse-square law as gravity. But billions of times stronger."
+
+formula "\frac{F_e}{F_g} \approx 10^{36}" at 0, -8.5 size 36 as ratio
+say "Electromagnetism is 10 to the 36 times stronger than gravity."
+flash coulomb

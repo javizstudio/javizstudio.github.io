@@ -1,0 +1,27 @@
+# Bernoulli's Principle — why planes fly.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Bernoulli's Principle"
+
+formula "P + \frac{1}{2}\rho v^2 + \rho gh = \text{const}" at 0, 3 size 28 as eq
+say "Pressure plus kinetic energy plus potential energy stays constant along a streamline."
+box eq
+
+line from -4, 0.3 to 4, 0.3 blue as top
+line from -4, -0.3 to 4, -0.3 blue as bottom
+say "Air flows over a wing. The top path is longer."
+
+text "faster → lower pressure" at 0, 1.5 size 24 green
+text "slower → higher pressure" at 0, -1.5 size 24 red
+arrow from 0, -1 to 0, 1 yellow as lift
+label lift "LIFT" right
+say "Higher pressure below pushes the wing up. That is lift."
+
+formula "\Delta P = \frac{1}{2}\rho(v_2^2 - v_1^2)" at 0, -3.5 size 28 as dp
+box dp
+say "The pressure difference creates the force that holds a plane in the air."
+
+text "Also explains: garden hose nozzles, curve balls, carburetors" at 0, -6 size 18
+flash lift

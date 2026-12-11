@@ -1,0 +1,30 @@
+# Circular Motion — the force that keeps you on the curve.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Circular Motion"
+
+circle radius 2 blue at 0, 0.5 as orbit
+dot at 2, 0.5 red radius 0.15 as ball
+trace ball
+say "An object moving in a circle at constant speed."
+
+move ball along orbit over 3s linear
+say "The speed is constant but the direction keeps changing. That is acceleration."
+
+arrow from 2, 0.5 to 0, 0.5 yellow as fc
+label fc "Fc" above
+say "Centripetal force always points toward the center."
+
+formula "F_c = \frac{mv^2}{r}" at 0, -3 size 48 as eq
+box eq
+say "Force equals mass times velocity squared over radius."
+
+formula "a_c = \frac{v^2}{r} = \omega^2 r" at 0, -5.5 size 32 as acc
+say "Centripetal acceleration. Faster speed or tighter curve means more force."
+box acc
+
+text "Planets, roller coasters, washing machines" at 0, -7.5 size 22
+say "Without this force, objects fly off in a straight line."
+flash eq

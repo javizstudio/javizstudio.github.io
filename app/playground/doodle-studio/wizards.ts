@@ -39,6 +39,17 @@ const bumpy = (cx: number, cy: number, r: number, bumps = 10, from = 0, to = 2 *
 /** Two dot eyes, done for the child */
 const eyes = (x1: number, x2: number, y: number, d = 9): Step["extras"] => [x1, x2].map((x) => ({ shape: circle(x, y, d), style: solid(INK, 1.5) }));
 
+/** A little flapping bat: two pointy wings and a body, drawn around (cx, cy) and scaled by s */
+const bat = (cx: number, cy: number, s: number): Shape =>
+    poly(...([[-70, -14], [-44, 4], [-26, -22], [-10, -8], [0, -22], [10, -8], [26, -22], [44, 4], [70, -14], [52, 30], [22, 14], [0, 34], [-22, 14], [-52, 30]] as Pt[]).map(([x, y]): Pt => [cx + x * s, cy + y * s]));
+/** A ghost: a round top, straight sides and a wavy bottom. (cx, cy) is the middle of the round top, r its radius, h the height of the whole ghost. */
+const ghostBody = (cx: number, cy: number, r: number, h: number): Shape => {
+    const top = Array.from({ length: 25 }, (_, i): Pt => [cx - r * Math.cos((i * PI) / 24), cy - r * Math.sin((i * PI) / 24)]);
+    const base = cy + h - 16;
+    const bottom = Array.from({ length: 33 }, (_, i): Pt => [cx + r - (2 * r * i) / 32, base + 14 * Math.sin((i * 3 * PI) / 16) * -1]);
+    return poly(...top, ...bottom);
+};
+
 export const WIZARD_WORLD = { icon: "🪄", title: "Wizard school", blurb: "An easy level: a magic school full of characters. Big shapes, then the props that make each one special." } as const;
 
 export function wizardLessons(world: number): Lesson[] {
@@ -231,6 +242,206 @@ export function wizardLessons(world: number): Lesson[] {
                 }),
                 step("Two shiny black shoes.", [oval(262, 422, 46, 18), oval(338, 422, 46, 18)], solid("#111827", 2)),
                 step("A pet snake, wiggling on the ground.", [curve([420, 402], [450, 372], [480, 402], [510, 372], [540, 398])], pen("#15803d", 8), { extras: [{ shape: circle(542, 396, 12), style: solid("#15803d", 2) }] }),
+            ],
+        },
+        {
+            id: "wiz-shadow",
+            world,
+            icon: "🦇",
+            title: "The Shadow Sorcerer",
+            skill: "A pointed hood and a long cloak",
+            tip: "A spooky wizard is mostly cloak! Draw the cloak wide, then a pointed hood on top. The face is just a dark oval, and the glowing eyes appear by magic.",
+            story: {
+                title: "The Shadow Sorcerer",
+                captions: [
+                    ["I AM THE SCARIEST WIZARD HERE", "MY CLOAK HAS POCKETS"],
+                    ["MY BATS ARE LATE AGAIN", "SO MUCH FOR SPOOKY"],
+                    ["WHEN THE LIGHTS GO OFF", "AND IT IS JUST ME. SORRY."],
+                ],
+            },
+            steps: [
+                step("A long dark cloak: a wide shape.", [poly([225, 235], [375, 235], [455, 425], [145, 425])], solid("#1e1b4b")),
+                step("A pointed hood on top.", [poly([226, 245], [258, 125], [300, 35], [342, 125], [374, 245])], solid("#312e81")),
+                step("A dark, empty face. Two glowing eyes appear!", [oval(300, 170, 92, 106)], solid("#0f172a"), {
+                    extras: [280, 320].map((x) => ({ shape: oval(x, 164, 22, 13), style: solid(YELLOW, 2) })),
+                }),
+                step("A crooked staff.", [curve([440, 175], [412, 270], [428, 428])], pen(BROWN, 8)),
+                step("A glowing purple crystal on top.", [poly([440, 112], [464, 148], [440, 188], [416, 148])], solid("#a855f7", 3), { extras: [{ shape: star(440, 148, 12), style: solid(WHITE, 1.5) }] }),
+                step("A long sleeve holding the staff.", [line(352, 290, 424, 262)], pen("#1e1b4b", 16)),
+                step("Two little bats flapping in the sky.", [bat(110, 120, 1), bat(520, 290, 0.8)], solid("#475569", 2)),
+                step("Mist on the ground: two soft ovals.", [oval(150, 424, 190, 36), oval(470, 428, 180, 32)], solid("#cbd5e1", 2)),
+                step("A pale moon behind the bats.", [circle(500, 80, 70)], solid("#fef9c3", 2), { extras: [circle(488, 70, 14), circle(512, 94, 10)].map((shape) => ({ shape, style: solid("#fde68a", 1.5) })) }),
+            ],
+        },
+        {
+            id: "wiz-strict",
+            world,
+            icon: "⏰",
+            title: "The Strict Teacher",
+            skill: "A tall hat, square glasses and a straight mouth",
+            tip: "Straight lines look strict. Make the glasses square and the mouth a flat line. Then add a scroll and a pocket watch, because this teacher says time matters.",
+            story: {
+                title: "The Strict Teacher",
+                captions: [
+                    ["LATE BY ONE MINUTE", "I NOTICED. I ALWAYS NOTICE."],
+                    ["MY WATCH SAYS THE HOMEWORK", "WAS DUE YESTERDAY"],
+                    ["QUIET PLEASE", "I CAN HEAR YOU THINKING"],
+                ],
+            },
+            steps: [
+                step("A long dark robe.", [poly([245, 262], [355, 262], [405, 425], [195, 425])], solid("#1e293b")),
+                step("The head: a circle.", [circle(300, 195, 92)], solid(SKIN)),
+                step("A tall dark hat. A gold band appears!", [poly([252, 155], [268, 18], [332, 18], [348, 155])], solid("#111827"), { extras: [{ shape: rect(259, 118, 82, 16), style: solid("#fbbf24", 2) }] }),
+                step("The brim of the hat: a wide flat oval.", [oval(300, 158, 176, 30)], solid("#1f2937")),
+                step("Square glasses: two little squares. The eyes appear!", [rect(262, 182, 34, 28), rect(304, 182, 34, 28)], pen(INK, 4), {
+                    fine: true,
+                    extras: [...(eyes(279, 321, 196, 7) ?? []), { shape: line(296, 190, 304, 190), style: pen(INK, 3) }],
+                }),
+                step("A flat, stern mouth: a straight line.", [line(278, 232, 322, 232)], pen("#9f1239", 5), { fine: true }),
+                step("An arm, holding something out.", [line(355, 295, 418, 315)], pen("#1e293b", 16)),
+                step("A rolled scroll.", [rect(410, 305, 112, 36)], solid("#fef3c7", 2), {
+                    extras: [oval(410, 323, 18, 40), oval(522, 323, 18, 40), line(430, 316, 502, 316), line(430, 330, 490, 330)].map((shape, i) => ({ shape, style: i < 2 ? solid("#fde68a", 2) : pen("#92400e", 2) })),
+                }),
+                step("A gold pocket watch: a circle. Tick tock!", [circle(262, 340, 48)], solid("#fbbf24"), {
+                    extras: [oval(262, 311, 14, 14), line(262, 340, 262, 318), line(262, 340, 278, 348)].map((shape, i) => ({ shape, style: i === 0 ? pen("#92400e", 3) : pen(INK, 3) })),
+                }),
+            ],
+        },
+        {
+            id: "wiz-potion",
+            world,
+            icon: "🧪",
+            title: "The Potion Brewer",
+            skill: "A big pot, bubbles and goggles",
+            tip: "Bubbles are circles of different sizes: small ones high up, big ones low down. The brewer wears a hood and big goggles to stay safe from splashes.",
+            story: {
+                title: "The Potion Brewer",
+                captions: [
+                    ["IT IS NOT SOUP", "IT IS A VERY SERIOUS SOUP"],
+                    ["I ADDED ONE MORE BUBBLE", "NOW IT WANTS TO BE A POND"],
+                    ["MY GOGGLES ARE FOR SAFETY", "AND ALSO FOR LOOKING COOL"],
+                ],
+            },
+            steps: [
+                step("A dark cloak: a wide shape.", [poly([165, 255], [275, 255], [325, 425], [115, 425])], solid("#1f2937")),
+                step("The head: a circle.", [circle(220, 190, 98)], solid(SKIN)),
+                step("A hood: a half circle over the head.", [arc(220, 184, 124, 108, PI, 2 * PI, true)], solid("#374151")),
+                step("Big goggles: two round lenses. The grin appears!", [circle(194, 196, 38), circle(246, 196, 38)], solid("#67e8f9", 3), {
+                    fine: true,
+                    extras: [{ shape: arc(220, 228, 50, 26, PI * 0.1, PI * 0.9), style: pen("#9f1239", 3) }, ...[194, 246].map((x) => ({ shape: circle(x, 198, 12), style: solid(INK, 1.5) }))],
+                }),
+                step("A big round cauldron.", [oval(430, 335, 200, 140)], solid("#1f2937")),
+                step("The rim of the cauldron. Green potion appears!", [oval(430, 270, 190, 34)], solid("#4b5563"), { extras: [{ shape: oval(430, 270, 150, 20), style: solid("#86efac", 2) }] }),
+                step("Big green bubbles. Little ones appear!", [circle(462, 232, 30), circle(500, 198, 38)], solid("#4ade80", 2), {
+                    extras: [circle(530, 150, 16), circle(446, 176, 14)].map((shape) => ({ shape, style: solid("#bbf7d0", 1.5) })),
+                }),
+                step("An arm reaching over the pot.", [line(285, 295, 388, 215)], pen("#1f2937", 15)),
+                step("A long stirring stick.", [line(340, 130, 420, 268)], pen(BROWN, 8)),
+            ],
+        },
+        {
+            id: "wiz-moon",
+            world,
+            icon: "🌕",
+            title: "The Moonlight Teacher",
+            skill: "A big moon, a lantern and a fox friend",
+            tip: "Draw the big round moon first, so everything else sits in front of it. A star badge makes the coat special. A lantern and a friendly fox make the night feel cosy.",
+            story: {
+                title: "The Moonlight Teacher",
+                captions: [
+                    ["I TEACH BEST AT NIGHT", "THE MOON IS MY WHITEBOARD"],
+                    ["MY FOX READS THE STARS", "BETTER THAN I DO"],
+                    ["MY FOX ATE THE HOMEWORK", "THEN WROTE A BETTER ONE"],
+                ],
+            },
+            steps: [
+                step("A huge full moon. Craters appear!", [circle(340, 160, 240)], solid("#fef9c3", 3), {
+                    extras: [oval(380, 100, 44, 36), oval(300, 190, 56, 44), circle(400, 200, 26)].map((shape) => ({ shape, style: solid("#fde68a", 1.5) })),
+                }),
+                step("A warm coat: a wide shape.", [poly([170, 252], [270, 252], [308, 425], [132, 425])], solid("#b45309")),
+                step("The head: a circle.", [circle(220, 195, 88)], solid(SKIN)),
+                step("Soft grey hair: a half circle. A kind smile appears!", [arc(220, 186, 104, 84, PI, 2 * PI, true)], solid("#d1d5db"), {
+                    extras: [...(eyes(204, 236, 200, 8) ?? []), { shape: arc(220, 222, 34, 20, PI * 0.1, PI * 0.9), style: pen("#9f1239", 3) }],
+                }),
+                step("A shiny star badge on the coat.", [star(214, 330, 24)], solid(YELLOW, 2)),
+                step("An arm holding out a lantern.", [line(268, 288, 336, 305)], pen("#b45309", 15)),
+                step("A glowing lantern. A handle appears!", [rect(332, 305, 46, 60)], solid(YELLOW), { extras: [{ shape: arc(355, 305, 34, 40, PI, 2 * PI), style: pen(INK, 3) }] }),
+                step("A fox friend: an orange oval body.", [oval(490, 400, 110, 48)], solid("#fb923c")),
+                step("The fox's round head. Ears and a nose appear!", [circle(430, 382, 54)], solid("#fdba74"), {
+                    extras: [poly([408, 366], [412, 336], [432, 358]), poly([430, 356], [452, 336], [456, 368]), circle(424, 385, 7), circle(442, 385, 7), circle(433, 398, 8)].map((shape, i) => ({ shape, style: solid(i < 2 ? "#ea580c" : INK, 1.5) })),
+                }),
+            ],
+        },
+        {
+            id: "wiz-gardener",
+            world,
+            icon: "🌼",
+            title: "The Plant-Loving Student",
+            skill: "A big jumper and a plant in a pot",
+            tip: "A shy kid hides behind a long fringe and a huge jumper. Draw the fringe as a half circle over the eyes. The plant grows from the pot with a stem, two leaves and a flower.",
+            story: {
+                title: "The Plant-Loving Student",
+                captions: [
+                    ["MY PLANT TALKS BACK", "ONLY WHEN I AM NOT LISTENING"],
+                    ["I WATERED IT ONCE", "NOW IT WANTS A BIGGER POT"],
+                    ["SHY? ME? NO WAY", "I AM JUST LEAF-ING YOU ALONE"],
+                ],
+            },
+            steps: [
+                step("A big cosy jumper. Stripes appear!", [poly([150, 258], [292, 258], [326, 425], [116, 425])], solid("#fb923c"), {
+                    extras: [320, 360].map((y) => ({ shape: line(y === 320 ? 148 : 140, y, y === 320 ? 296 : 304, y), style: pen("#fde68a", 5) })),
+                }),
+                step("The head: a circle. Rosy cheeks appear!", [circle(220, 192, 94)], solid(SKIN), { extras: [[188, 216], [252, 216]].map(([x, y]) => ({ shape: oval(x, y, 20, 12), style: solid("#fda4af", 1) })) }),
+                step("A long fringe: a half circle. Shy eyes peek out!", [arc(220, 178, 112, 84, PI, 2 * PI, true)], solid("#78350f"), {
+                    extras: [...(eyes(200, 240, 200, 8) ?? []), { shape: arc(220, 226, 22, 12, PI * 0.1, PI * 0.9), style: pen("#9f1239", 3) }],
+                }),
+                step("A flower pot. The rim appears!", [poly([395, 335], [495, 335], [482, 418], [408, 418])], solid("#c2410c"), { extras: [{ shape: rect(388, 324, 114, 16), style: solid("#9a3412", 2) }] }),
+                step("An arm hugging the pot.", [line(285, 305, 402, 360)], pen("#fb923c", 15)),
+                step("A thin green stem.", [curve([445, 326], [440, 255], [448, 190])], pen("#16a34a", 6)),
+                step("Two leaves.", [oval(408, 272, 58, 26), oval(484, 244, 58, 26)], solid("#4ade80", 2)),
+                step("A flower with a little face. It smiles!", [bumpy(448, 158, 40, 7)], solid("#f472b6", 3), {
+                    extras: [
+                        { shape: circle(448, 158, 30), style: solid(YELLOW, 2) },
+                        ...[440, 456].map((x) => ({ shape: circle(x, 154, 5), style: solid(INK, 1) })),
+                        { shape: arc(448, 166, 14, 8, PI * 0.1, PI * 0.9), style: pen(INK, 2) },
+                    ],
+                }),
+                step("Two magic sparkles.", [star(508, 108, 17), star(378, 130, 13)], solid(YELLOW, 2)),
+            ],
+        },
+        {
+            id: "wiz-ghost",
+            world,
+            icon: "👻",
+            title: "The Tower Ghost",
+            skill: "A wavy bottom and a tower with battlements",
+            tip: "A friendly ghost has a round top and a wavy bottom, with no legs at all. The tower has little blocks on top called battlements, like gaps in a gap-toothed smile.",
+            story: {
+                title: "The Tower Ghost",
+                captions: [
+                    ["I HAVE LIVED HERE 400 YEARS", "AND THE STAIRS STILL WIN"],
+                    ["I CAN WALK THROUGH WALLS", "BUT I STILL USE THE DOOR"],
+                    ["MY CANDLE IS FOR MOOD", "NOT FOR LIGHT"],
+                ],
+            },
+            steps: [
+                step("A tall stone tower.", [rect(410, 170, 110, 255)], solid("#a8a29e")),
+                step("Battlements on top: a zig-zag of blocks.", [poly([400, 170], [400, 125], [428, 125], [428, 145], [451, 145], [451, 125], [479, 125], [479, 145], [502, 145], [502, 125], [530, 125], [530, 170])], solid("#78716c")),
+                step("An arched window. Stones appear!", [rect(452, 240, 32, 54)], solid("#1e293b", 2), {
+                    extras: [line(414, 340, 516, 340), line(414, 390, 516, 390), line(466, 340, 466, 390)].map((shape) => ({ shape, style: pen("#57534e", 2) })),
+                }),
+                step("The ghost: a round top and a wavy bottom. A smile appears!", [ghostBody(230, 185, 80, 160)], solid("#f8fafc"), {
+                    extras: [
+                        ...[205, 255].map((x) => ({ shape: oval(x, 180, 16, 24), style: solid(INK, 1.5) })),
+                        { shape: arc(230, 220, 40, 26, PI * 0.1, PI * 0.9), style: pen(INK, 3) },
+                        ...[[186, 212], [274, 212]].map(([x, y]) => ({ shape: oval(x, y, 22, 12), style: solid("#fda4af", 1) })),
+                    ],
+                }),
+                step("Two floaty arms.", [line(155, 250, 98, 218), line(305, 250, 358, 268)], pen("#cbd5e1", 16)),
+                step("A candle in the ghost's hand.", [rect(352, 268, 22, 48)], solid("#fef3c7", 2)),
+                step("A bright little flame.", [oval(363, 246, 20, 34)], solid("#fb923c", 2), { extras: [{ shape: oval(363, 250, 9, 16), style: solid(YELLOW, 1) }] }),
+                step("A soft shadow on the ground: the ghost floats!", [oval(230, 412, 170, 22)], solid("#cbd5e1", 2)),
+                step("Two stars in the night sky.", [star(110, 70, 20), star(330, 50, 15)], solid(YELLOW, 2)),
             ],
         },
     ];

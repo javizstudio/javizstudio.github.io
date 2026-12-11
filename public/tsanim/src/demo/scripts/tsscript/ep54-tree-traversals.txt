@@ -1,0 +1,40 @@
+# Tree Traversals — three ways to visit every node.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Tree Traversals"
+
+tree as t at 0, 2:
+  4
+    2
+      1
+      3
+    6
+      5
+      7
+
+say "A binary search tree with 7 nodes."
+
+text "In-order: left → root → right" at 0, -1 size 24 green
+walk t 1 2 3 4 5 6 7
+text "→ 1 2 3 4 5 6 7 (sorted!)" at 0, -1.8 size 22 green
+say "In-order gives you sorted output. That is the magic of BSTs."
+
+text "Pre-order: root → left → right" at 0, -3 size 24 blue
+text "→ 4 2 1 3 6 5 7" at 0, -3.8 size 22 blue
+say "Pre-order visits the root first. Used for copying trees."
+
+text "Post-order: left → right → root" at 0, -5 size 24 yellow
+text "→ 1 3 2 5 7 6 4" at 0, -5.8 size 22 yellow
+say "Post-order visits the root last. Used for deleting trees."
+
+code python at 0, -7.5 as src:
+  def inorder(node):
+      if not node: return
+      inorder(node.left)
+      visit(node)
+      inorder(node.right)
+
+say "Same structure, different line order. Three traversals from one pattern."
+flash t

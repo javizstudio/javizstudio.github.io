@@ -1,0 +1,29 @@
+# Bubble Sort — the simplest sorting algorithm.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Bubble Sort"
+
+array 5 2 8 1 4 as a at 0, 2
+say "An unsorted array. Let's sort it."
+
+pointer j on a at 0
+say "Compare neighbors. Swap if out of order."
+sort a
+say "After enough passes, every element bubbles to its place."
+
+code python at 0, -2 as src:
+  def bubble_sort(arr):
+      n = len(arr)
+      for i in range(n):
+          for j in range(n - i - 1):
+              if arr[j] > arr[j+1]:
+                  arr[j], arr[j+1] = arr[j+1], arr[j]
+
+formula "O(n^2)" at 0, -6 size 48 as big_o
+say "Nested loops. Quadratic time. Simple but slow."
+box big_o
+
+text "Best: O(n) · Worst: O(n²) · Stable: ✓" at 0, -7.5 size 24
+flash a

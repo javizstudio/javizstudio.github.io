@@ -1,0 +1,30 @@
+# The Golden Ratio — Fibonacci spiral and phi.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "The Golden Ratio"
+
+formula "\phi = \frac{1 + \sqrt{5}}{2} \approx 1.618" at 0, 3 size 48 as phi
+say "Phi appears everywhere in nature."
+
+# Fibonacci squares
+square size 0.5 gold at -1.5, -2 as s1
+square size 0.5 gold at -1, -2 as s2
+square size 1 gold at -1.25, -1.25 as s3
+square size 1.5 gold at -0.25, -1.5 as s4
+square size 2.5 gold at -1.5, 0.25 as s5
+say "Each Fibonacci square grows by the golden ratio."
+
+# Spiral approximation
+dot at -1.5, -2 yellow radius 0.08 as d
+trace d
+move d to -1, -2 over 0.3s
+move d to -0.5, -1 over 0.5s
+move d to -2, 0.5 over 0.8s
+move d to 1, -2 over 1s
+say "The spiral converges to a logarithmic curve."
+
+formula "\frac{F_{n+1}}{F_n} \to \phi" at 0, -4 size 40 as limit
+box limit
+flash phi

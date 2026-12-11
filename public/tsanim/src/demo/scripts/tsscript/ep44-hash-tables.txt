@@ -1,0 +1,41 @@
+# Hash Tables — O(1) lookup, the magic of hashing.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Hash Tables"
+
+array _ _ _ _ _ _ _ _ as buckets at 0, 3
+say "An array of empty buckets."
+
+text "hash('apple') → 3" at 0, 1 size 24 fading
+highlight buckets 3 green
+say "Hash the key. It tells you exactly which bucket."
+
+text "hash('banana') → 7" at 0, 0 size 24 fading
+highlight buckets 7 green
+say "Different key, different bucket. Direct access."
+
+text "hash('cherry') → 3" at 0, -1 size 24 red fading
+highlight buckets 3 red
+say "Collision. Two keys map to the same bucket. Chain them."
+
+code python at 0, -3.5 as src:
+  class HashMap:
+      def __init__(self, size=8):
+          self.buckets = [[] for _ in range(size)]
+
+      def put(self, key, val):
+          i = hash(key) % len(self.buckets)
+          self.buckets[i].append((key, val))
+
+      def get(self, key):
+          i = hash(key) % len(self.buckets)
+          for k, v in self.buckets[i]:
+              if k == key: return v
+
+text "Average: O(1) · Worst: O(n)" at 0, -8 size 24 yellow
+formula "load = \frac{n}{buckets}" at 0, -9 size 32 as load
+say "Keep the load factor below 0.75. Resize when it grows."
+box load
+flash buckets

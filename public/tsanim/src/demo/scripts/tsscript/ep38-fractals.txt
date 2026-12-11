@@ -1,0 +1,31 @@
+# Fractals — infinite detail from simple rules.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Fractals"
+
+# Koch snowflake iterations
+triangle size 3 blue as t0
+say "Start with a triangle."
+
+change t0 to star size 3 blue
+say "Replace each edge's middle third with a bump."
+
+change t0 to star size 3.5 blue
+say "Repeat on every new edge. Infinite detail emerges."
+
+formula "P_n = 3 \cdot 4^n \cdot \left(\frac{1}{3}\right)^n" at 0, -2 size 28 as perim
+say "The perimeter grows to infinity."
+
+formula "A = \frac{2\sqrt{3}}{5} s^2" at 0, -3.5 size 32 as area
+say "But the area stays finite. Infinite boundary, finite space."
+box area
+
+formula "D = \frac{\log 4}{\log 3} \approx 1.26" at 0, -5.5 size 36 as dim
+say "The fractal dimension is 1.26. More than a line, less than a plane."
+box dim
+
+text "Coastlines, ferns, blood vessels, lightning" at 0, -7.5 size 22
+say "Nature is full of fractals."
+flash dim

@@ -1,0 +1,33 @@
+# Elastic Collisions — momentum and energy conservation.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Elastic Collisions"
+
+```js
+const { balls, run } = await importPlugin("physics");
+const { trace } = await importPlugin("core");
+balls("w", {
+  floor: -3, walls: [-5, 5],
+  bodies: [
+    { pos: [-3, 0], vel: [3, 0], radius: 0.4, mass: 1, color: "blue" },
+    { pos: [1, 0], vel: [-1, 0], radius: 0.4, mass: 1, color: "red" },
+    { pos: [3, 0], vel: [0, 0], radius: 0.6, mass: 3, color: "green" },
+  ],
+});
+trace("t1", "w/b0", { color: "blue" });
+trace("t2", "w/b1", { color: "red" });
+play({ runTime: 6 }, run("w", 6));
+```
+
+say "Balls collide. Momentum transfers between them."
+
+formula "m_1 v_1 + m_2 v_2 = m_1 v_1' + m_2 v_2'" at 0, -4 size 28 as momentum
+say "Total momentum is conserved."
+box momentum
+
+formula "\frac{1}{2}m_1 v_1^2 + \frac{1}{2}m_2 v_2^2 = \frac{1}{2}m_1 v_1'^2 + \frac{1}{2}m_2 v_2'^2" at 0, -6 size 22 as energy
+say "In elastic collisions, kinetic energy is also conserved."
+box energy
+flash momentum

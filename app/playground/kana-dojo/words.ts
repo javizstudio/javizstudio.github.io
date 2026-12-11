@@ -1,0 +1,102 @@
+// Simple real words to read. `romaji` is spelled kana by kana: ー repeats the vowel before it (コーヒー = koohii),
+// おう and えい keep their う and い (せんせい = sensei), and a small っ doubles the next consonant.
+
+export type Word = { kana: string; romaji: string; en: string; script: "hira" | "kata" };
+
+const h = (kana: string, romaji: string, en: string): Word => ({ kana, romaji, en, script: "hira" });
+const k = (kana: string, romaji: string, en: string): Word => ({ kana, romaji, en, script: "kata" });
+
+export const WORDS: Word[] = [
+    // hiragana
+    h("ねこ", "neko", "cat"),
+    h("いぬ", "inu", "dog"),
+    h("さくら", "sakura", "cherry blossom"),
+    h("みず", "mizu", "water"),
+    h("やま", "yama", "mountain"),
+    h("うみ", "umi", "sea"),
+    h("はな", "hana", "flower"),
+    h("そら", "sora", "sky"),
+    h("ほし", "hoshi", "star"),
+    h("つき", "tsuki", "moon"),
+    h("ひと", "hito", "person"),
+    h("あめ", "ame", "rain"),
+    h("ゆき", "yuki", "snow"),
+    h("さかな", "sakana", "fish"),
+    h("たまご", "tamago", "egg"),
+    h("とり", "tori", "bird"),
+    h("くるま", "kuruma", "car"),
+    h("すし", "sushi", "sushi"),
+    h("ほん", "hon", "book"),
+    h("かさ", "kasa", "umbrella"),
+    h("ふね", "fune", "ship"),
+    h("おちゃ", "ocha", "tea"),
+    h("にほん", "nihon", "Japan"),
+    h("ともだち", "tomodachi", "friend"),
+    h("でんしゃ", "densha", "train"),
+    h("じてんしゃ", "jitensha", "bicycle"),
+    h("しんぶん", "shinbun", "newspaper"),
+    h("ぎゅうにゅう", "gyuunyuu", "milk"),
+    h("りょうり", "ryouri", "cooking"),
+    h("びょういん", "byouin", "hospital"),
+    h("ひこうき", "hikouki", "aeroplane"),
+    h("ありがとう", "arigatou", "thank you"),
+    h("おはよう", "ohayou", "good morning"),
+    h("さようなら", "sayounara", "goodbye"),
+    h("おおきい", "ookii", "big"),
+    h("おとうさん", "otousan", "father"),
+    h("せんせい", "sensei", "teacher"),
+    h("きょう", "kyou", "today"),
+    h("がっこう", "gakkou", "school"),
+    h("ざっし", "zasshi", "magazine"),
+    h("きっぷ", "kippu", "ticket"),
+    h("きって", "kitte", "stamp"),
+    h("にっき", "nikki", "diary"),
+    h("いっぱい", "ippai", "a lot"),
+    // katakana
+    k("コーヒー", "koohii", "coffee"),
+    k("テレビ", "terebi", "TV"),
+    k("ラジオ", "rajio", "radio"),
+    k("パン", "pan", "bread"),
+    k("ケーキ", "keeki", "cake"),
+    k("ピザ", "piza", "pizza"),
+    k("ホテル", "hoteru", "hotel"),
+    k("バス", "basu", "bus"),
+    k("タクシー", "takushii", "taxi"),
+    k("カメラ", "kamera", "camera"),
+    k("ギター", "gitaa", "guitar"),
+    k("ノート", "nooto", "notebook"),
+    k("ジュース", "juusu", "juice"),
+    k("チーズ", "chiizu", "cheese"),
+    k("ビール", "biiru", "beer"),
+    k("ペン", "pen", "pen"),
+    k("ミルク", "miruku", "milk"),
+    k("バナナ", "banana", "banana"),
+    k("トマト", "tomato", "tomato"),
+    k("テニス", "tenisu", "tennis"),
+    k("シャツ", "shatsu", "shirt"),
+    k("ジャム", "jamu", "jam"),
+    k("ピアノ", "piano", "piano"),
+    k("カレー", "karee", "curry"),
+    k("ラーメン", "raamen", "ramen"),
+    k("スーパー", "suupaa", "supermarket"),
+    k("テーブル", "teeburu", "table"),
+    k("ゲーム", "geemu", "game"),
+    k("プール", "puuru", "swimming pool"),
+    k("ネクタイ", "nekutai", "necktie"),
+    k("サッカー", "sakkaa", "football"),
+    k("ベッド", "beddo", "bed"),
+    k("バッグ", "baggu", "bag"),
+    k("ペット", "petto", "pet"),
+    k("コップ", "koppu", "cup"),
+    k("クッキー", "kukkii", "cookie"),
+    k("トラック", "torakku", "lorry"),
+    k("ロケット", "roketto", "rocket"),
+];
+
+export const wordsOf = (script: "hira" | "kata") => WORDS.filter((w) => w.script === script);
+/** Words with a small っ or ッ */
+export const hasSokuon = (w: Word) => /[っッ]/.test(w.kana);
+/** Words with a long vowel: ー, or an おう / えい style ending (the romaji shows two vowels in a row) */
+export const hasLongVowel = (w: Word) => /aa|ii|uu|ee|oo|ou|ei/.test(w.romaji);
+/** What to type to get this word. In katakana the long mark ー is typed as "-", so "koohii" becomes "ko-hi-". */
+export const typedForm = (w: Word): string => (w.script === "hira" ? w.romaji : w.romaji.replace(/aa|ii|uu|ee|oo/g, (m) => m[0] + "-"));

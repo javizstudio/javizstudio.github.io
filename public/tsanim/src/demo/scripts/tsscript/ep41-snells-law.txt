@@ -1,0 +1,31 @@
+# Snell's Law — why light bends when it enters water.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Snell's Law"
+
+line from 0, 4 to 6, 4 blue as surface
+text "air" at -1, 5 size 24
+text "water" at -1, 3 size 24 blue
+
+arrow from 1, 6 to 3, 4 yellow as incident
+label incident "incident" left
+arrow from 3, 4 to 5, 2 yellow as refracted
+label refracted "refracted" right
+line from 3, 6 to 3, 2 red as normal
+label normal "normal" right
+say "Light slows down in water and bends toward the normal."
+
+formula "n_1 \sin\theta_1 = n_2 \sin\theta_2" at 0, -1 size 40 as snell
+box snell
+say "The ratio of sines equals the ratio of refractive indices."
+
+formula "n_{air} = 1.0 \quad n_{water} = 1.33" at 0, -3 size 28
+formula "\sin 45° \times 1.0 = \sin\theta_2 \times 1.33" at 0, -4 size 24
+formula "\theta_2 = 32°" at 0, -5 size 36 as result
+box result
+say "Light entering water at 45 degrees refracts to 32 degrees."
+
+text "This is why pools look shallower than they are." at 0, -7 size 22
+flash snell

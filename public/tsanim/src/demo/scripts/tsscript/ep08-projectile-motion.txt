@@ -1,0 +1,25 @@
+# Projectile Motion — a ball launched at an angle.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Projectile Motion"
+
+axes x from 0 to 8, y from 0 to 5 plain
+plot f(x) = -0.2*(x-4)^2 + 3.2 from 0 to 8 blue
+say "A ball launched at 45 degrees follows a parabola."
+
+dot on f at x = 0 yellow radius 0.12 as ball
+trace ball
+move ball to x = 8 over 3s
+say "Gravity pulls it down while it moves forward."
+
+vector 1, 1 green at 0, 0 as v0
+label v0 "v₀" left
+say "Initial velocity has horizontal and vertical parts."
+
+formula "x = v_0 \cos\theta \cdot t" at 0, -1.5 size 32
+formula "y = v_0 \sin\theta \cdot t - \frac{1}{2}gt^2" at 0, -2.5 size 32 as eq
+box eq
+say "Horizontal: constant speed. Vertical: gravity decelerates then accelerates."
+flash ball

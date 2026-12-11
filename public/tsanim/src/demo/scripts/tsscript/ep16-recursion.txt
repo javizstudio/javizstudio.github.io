@@ -1,0 +1,33 @@
+# Recursion — a function that calls itself.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Recursion"
+
+code python at 0, 2 as fact:
+  def factorial(n):
+      if n <= 1:
+          return 1
+      return n * factorial(n - 1)
+
+say "Factorial calls itself with a smaller n."
+
+stack "f(5)" as s at 0, -2
+push "f(4)" onto s
+push "f(3)" onto s
+push "f(2)" onto s
+push "f(1)" onto s
+say "Each call pushes onto the call stack."
+
+pop s
+pop s
+pop s
+pop s
+say "Base case reached. Results unwind back up."
+
+formula "5! = 5 \times 4 \times 3 \times 2 \times 1 = 120" at 0, -5 size 32 as eq
+box eq
+box fact
+say "Recursion: solve a big problem by solving smaller versions of itself."
+flash eq

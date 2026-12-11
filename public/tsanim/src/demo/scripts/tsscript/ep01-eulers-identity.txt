@@ -1,0 +1,22 @@
+# Euler's Identity — the most beautiful equation in mathematics.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Euler's Identity"
+
+circle radius 2 blue at 0, -1.5 as unit
+dot at 2, -1.5 yellow radius 0.1 as d
+trace d
+move d along unit over 3s linear
+say "The unit circle connects e, i, and pi."
+
+hide unit and d
+formula "e^{i\pi} + 1 = 0" at 0, 0 size 80 as eq
+say "Five fundamental constants. One equation. Zero."
+
+text "e — growth" at 0, -2 size 28 fading
+text "i — rotation" at 0, -2.8 size 28 fading
+text "π — circles" at 0, -3.6 size 28 fading
+box eq
+flash eq

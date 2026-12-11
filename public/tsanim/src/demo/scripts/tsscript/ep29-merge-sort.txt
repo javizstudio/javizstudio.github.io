@@ -1,0 +1,40 @@
+# Merge Sort — divide, conquer, merge.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Merge Sort"
+
+array 38 27 43 3 9 82 10 as a at 0, 3
+say "An unsorted array. Split it in half."
+
+array 38 27 43 as left at -2, 1
+array 3 9 82 10 as right at 2, 1
+say "Keep splitting until each piece has one element."
+
+array 27 38 43 as left_s at -2, -1
+array 3 9 10 82 as right_s at 2, -1
+say "Sort each half."
+
+array 3 9 10 27 38 43 82 as merged at 0, -3
+say "Merge them back together in order."
+highlight merged 0 green
+highlight merged 1 green
+highlight merged 2 green
+highlight merged 3 green
+highlight merged 4 green
+highlight merged 5 green
+highlight merged 6 green
+
+code python at 0, -5.5 as src:
+  def merge_sort(arr):
+      if len(arr) <= 1: return arr
+      mid = len(arr) // 2
+      left = merge_sort(arr[:mid])
+      right = merge_sort(arr[mid:])
+      return merge(left, right)
+
+formula "O(n \log n)" at 0, -9 size 48 as big_o
+box big_o
+say "Always n log n. Guaranteed. The gold standard of sorting."
+flash merged

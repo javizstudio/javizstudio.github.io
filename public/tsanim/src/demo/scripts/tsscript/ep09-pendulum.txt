@@ -1,0 +1,23 @@
+# Simple Harmonic Motion — pendulum swinging back and forth.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Simple Harmonic Motion"
+
+```js
+setCamera({ phi: deg(0), theta: deg(0) });
+const { pendulum, run } = await importPlugin("physics");
+pendulum("p", { pivot: [0, 3], length: 3, angle: 0.8, damping: 0 });
+const { trace } = await importPlugin("core");
+trace("trail", "p/b0", { color: "yellow" });
+play({ runTime: 6 }, run("p", 6));
+```
+
+formula "T = 2\pi\sqrt{\frac{L}{g}}" at 0, -3 size 48 as eq
+say "The period depends only on length and gravity. Not mass."
+box eq
+
+formula "\theta(t) = \theta_0 \cos\left(\sqrt{\frac{g}{L}}\, t\right)" at 0, -5 size 32 as motion
+say "Position follows a cosine wave. That is simple harmonic motion."
+flash eq
