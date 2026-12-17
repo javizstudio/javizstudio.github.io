@@ -1,0 +1,34 @@
+# Gradient Descent — rolling downhill to find the minimum.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Gradient Descent"
+
+axes x from -3 to 3, y from 0 to 5 plain
+plot f(x) = x^2 blue
+label f "f(x) = x²"
+say "A loss function. We want to find the bottom."
+
+dot on f at x = 2.5 red radius 0.12 as ball
+tangent to f at ball
+say "The gradient tells us the slope. It points uphill."
+
+move ball to x = 1.5 over 1s
+say "Step opposite to the gradient. Move downhill."
+
+move ball to x = 0.8 over 1s
+move ball to x = 0.3 over 1s
+move ball to x = 0.05 over 1s
+say "Smaller steps as we approach the minimum."
+highlight ball
+
+formula "x_{n+1} = x_n - \alpha \nabla f(x_n)" at 0, -2.5 size 32 as eq
+box eq
+say "New position equals old position minus learning rate times gradient."
+
+text "α too large → overshoot" at 0, -4.5 size 24 red
+text "α too small → too slow" at 0, -5.2 size 24 yellow
+text "α just right → converge" at 0, -5.9 size 24 green
+say "The learning rate alpha controls step size. The heart of machine learning."
+flash eq

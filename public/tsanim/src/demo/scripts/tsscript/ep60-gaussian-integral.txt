@@ -1,0 +1,28 @@
+# The Gaussian Integral — the most beautiful integral in mathematics.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "The Gaussian Integral"
+
+axes x from -4 to 4, y from 0 to 1.2 plain
+plot f(x) = exp(-x^2) blue
+label f "e^{-x²}"
+say "The bell curve. It never touches zero but decays rapidly."
+
+area under f from -4 to 4 as A
+say "What is the total area under this curve?"
+
+formula "\int_{-\infty}^{\infty} e^{-x^2}\, dx = \;?" at 0, -2 size 32 as q
+say "There is no elementary antiderivative. But the answer is exact."
+
+formula "I^2 = \int\int e^{-(x^2+y^2)}\, dx\, dy" at 0, -4 size 24
+say "Square the integral. Convert to polar coordinates."
+
+formula "= \int_0^{2\pi}\int_0^{\infty} e^{-r^2}\, r\, dr\, d\theta = \pi" at 0, -5.5 size 24
+say "The double integral equals pi."
+
+formula "\int_{-\infty}^{\infty} e^{-x^2}\, dx = \sqrt{\pi}" at 0, -7.5 size 40 as answer
+box answer
+say "Square root of pi. An exponential, an integral, and pi. Connected."
+flash answer

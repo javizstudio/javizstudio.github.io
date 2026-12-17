@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>tsanim game host</title>
+    <style>html,body{margin:0;overflow:hidden;background:#0d0f12}</style>
+    <script type="importmap">
+    {
+      "imports": {
+        "three": "../tsanim/node_modules/three/build/three.module.js",
+        "three/examples/jsm/": "../tsanim/node_modules/three/examples/jsm/",
+        "mp4-muxer": "../tsanim/node_modules/mp4-muxer/build/mp4-muxer.mjs",
+        "polygon-clipping": "../tsanim/node_modules/polygon-clipping/dist/polygon-clipping.esm.js",
+        "splaytree": "../tsanim/node_modules/splaytree/dist/splaytree.js",
+        "robust-predicates": "../tsanim/node_modules/robust-predicates/index.js",
+        "node:module": "../tsanim/stubs/node-module.js"
+      }
+    }
+    </script>
+    <script>
+      // MathJax for tex(...): configured before it loads
+      window.MathJax = { startup: { typeset: false }, svg: { fontCache: "none" } };
+    </script>
+    <script src="../tsanim/node_modules/mathjax-full/es5/tex-svg.js"></script>
+  </head>
+  <body>
+    <script type="module" src="./host.js"></script>
+  </body>
+</html>

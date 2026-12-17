@@ -1,0 +1,7 @@
+# Channel intro — use "intro script-tsscript/intro" in any episode.
+format vertical
+text "⚡" size 120 spinning as icon
+text "tsscript" size 80 blue fading as logo
+text "see the math · feel the physics · code the logic" below logo size 28 yellow fading
+wait 0.6
+hide everything quickly

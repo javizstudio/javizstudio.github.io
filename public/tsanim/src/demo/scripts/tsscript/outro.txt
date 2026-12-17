@@ -1,0 +1,5 @@
+# Channel outro — use "outro script-tsscript/outro" in any episode.
+format vertical
+text "Like & Subscribe" size 56 as thanks
+text "next one drops soon 🔔" below thanks size 30 yellow fading
+wait 1

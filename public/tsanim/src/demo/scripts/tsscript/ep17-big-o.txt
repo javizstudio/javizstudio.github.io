@@ -1,0 +1,34 @@
+# Big O Notation — how algorithms scale.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Big O Notation"
+
+axes x from 0 to 6, y from 0 to 8 plain
+plot f(x) = 1 green
+label f "O(1)"
+say "Constant time. Hash table lookup."
+
+plot g(x) = 0.8 * log(x+1) / log(2) blue
+label g "O(log n)"
+say "Logarithmic. Binary search."
+
+plot h(x) = x yellow
+label h "O(n)"
+say "Linear. Scanning an array."
+
+plot k(x) = x * log(x+1) / log(2) * 0.4 orange
+label k "O(n log n)"
+say "Merge sort. The sweet spot for sorting."
+
+plot m(x) = x^2 / 5 red
+label m "O(n²)"
+say "Quadratic. Bubble sort. Avoid for large n."
+
+wait 1
+say "Choose the right algorithm. It matters more than hardware."
+
+formula "O(1) < O(\log n) < O(n) < O(n\log n) < O(n^2)" at 0, -2 size 28 as eq
+box eq
+flash eq

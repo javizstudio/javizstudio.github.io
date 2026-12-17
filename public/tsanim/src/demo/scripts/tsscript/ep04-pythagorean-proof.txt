@@ -1,0 +1,27 @@
+# Pythagorean Theorem — visual proof with squares on each side.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Pythagorean Theorem"
+
+grid
+polygon 0,0 3,0 3,2 filled blue as tri
+brace tri below "a = 3"
+brace tri right "b = 2"
+say "A right triangle with sides 3 and 2."
+
+# Squares on each side
+square size 3 red at -1.5, -1.5 as sq_a
+square size 2 green at 4, 1 as sq_b
+say "Build a square on each side."
+
+formula "a^2 = 9" at -1.5, -3.5 size 32
+formula "b^2 = 4" at 4, 2.8 size 32
+
+formula "a^2 + b^2 = c^2" at 0, 4 size 56 as eq
+change eq to "9 + 4 = 13"
+change eq to "c = \sqrt{13} \approx 3.61"
+box eq
+say "The area of the square on the hypotenuse equals the sum of the other two."
+flash eq

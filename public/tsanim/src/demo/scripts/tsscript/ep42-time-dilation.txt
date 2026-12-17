@@ -1,0 +1,32 @@
+# Time Dilation — clocks slow down at high speed.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Time Dilation"
+
+formula "t' = \frac{t}{\sqrt{1 - \frac{v^2}{c^2}}}" at 0, 2 size 48 as eq
+say "A moving clock ticks slower than a stationary one."
+box eq
+
+axes x from 0 to 1, y from 1 to 10 plain
+plot f(x) = 1 / sqrt(1 - x^2) blue from 0 to 0.99
+label f "γ"
+say "The Lorentz factor gamma. As speed approaches c, time slows dramatically."
+
+dot on f at x = 0.5 yellow radius 0.1 as p
+label p "50% c" below
+say "At half the speed of light, time slows by 15 percent."
+
+move p to x = 0.87 over 2s
+label p "87% c" below
+say "At 87 percent c, time runs at half speed."
+
+move p to x = 0.99 over 2s
+label p "99% c" below
+say "At 99 percent c, one year for you is seven years on Earth."
+
+formula "E = \gamma mc^2" at 0, -4 size 48 as full
+say "The full equation. E equals mc squared is just the rest energy."
+box full
+flash eq

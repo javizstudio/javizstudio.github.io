@@ -1,0 +1,31 @@
+# The Derivative — slope of the tangent line, visualized.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "What is a Derivative?"
+
+axes x from -1 to 5, y from -1 to 8
+plot f(x) = x^2 / 3 blue
+label f "f(x) = x²/3"
+
+dot on f at x = 1 as p
+tangent to f at p
+say "The tangent line touches the curve at exactly one point."
+
+formula "f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}" at 0, 7 size 32 as def
+say "The derivative measures the instantaneous rate of change."
+
+move p to x = 0.5 over 1.5s
+say "Gentle slope — small derivative."
+
+move p to x = 3 over 2s
+say "Steep slope — large derivative."
+
+move p to x = 4.5 over 1.5s
+highlight p
+
+hide def
+formula "f'(x) = \frac{2x}{3}" at 0, 7 size 48 as result
+box result
+say "The derivative of x squared over 3 is 2x over 3."

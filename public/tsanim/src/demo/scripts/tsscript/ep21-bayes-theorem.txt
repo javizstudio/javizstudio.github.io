@@ -1,0 +1,24 @@
+# Bayes' Theorem — updating beliefs with evidence.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Bayes' Theorem"
+
+formula "P(A|B) = \frac{P(B|A) \cdot P(A)}{P(B)}" at 0, 2 size 48 as bayes
+say "The probability of A given B."
+box bayes
+
+text "A medical test example:" at 0, -0.5 size 28
+text "• Disease prevalence: 1%" at 0, -1.3 size 24
+text "• Test accuracy: 95%" at 0, -2.0 size 24
+text "• False positive rate: 5%" at 0, -2.7 size 24
+say "If you test positive, what is the real probability you are sick?"
+
+formula "P(D|+) = \frac{0.95 \times 0.01}{0.95 \times 0.01 + 0.05 \times 0.99}" at 0, -4.2 size 24 as calc
+change calc to "P(D|+) = \frac{0.0095}{0.0095 + 0.0495}"
+change calc to "P(D|+) = \frac{0.0095}{0.059} \approx 16\%"
+box calc
+say "Only 16 percent. Most positives are false positives."
+say "Bayes' theorem fights our intuition. The base rate matters."
+flash bayes

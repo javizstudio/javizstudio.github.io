@@ -1,0 +1,29 @@
+# Normal Distribution — the bell curve that rules statistics.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "The Bell Curve"
+
+axes x from -4 to 4, y from 0 to 0.5 plain
+plot f(x) = exp(-x^2 / 2) / sqrt(2 * 3.14159) blue
+label f "N(0,1)"
+say "The normal distribution. Most data clusters near the mean."
+
+area under f from -1 to 1 as a1
+formula "68\%" at 0, 0.15 size 28
+say "68 percent of data falls within one standard deviation."
+
+area under f from -2 to 2 as a2
+formula "95\%" at 0, 0.08 size 24
+say "95 percent within two."
+
+area under f from -3 to 3 as a3
+formula "99.7\%" at 0, 0.03 size 20
+say "99.7 percent within three. The 68-95-99.7 rule."
+
+hide a1 and a2 and a3
+formula "f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{(x-\mu)^2}{2\sigma^2}}" at 0, -2 size 32 as eq
+box eq
+say "Heights, test scores, measurement errors. Nature loves this curve."
+flash eq

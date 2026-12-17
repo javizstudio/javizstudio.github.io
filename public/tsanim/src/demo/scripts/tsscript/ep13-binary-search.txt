@@ -1,0 +1,44 @@
+# Binary Search — cut the search space in half every step.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Binary Search"
+
+array 2 5 8 12 16 23 38 56 72 91 as a at 0, 2
+say "A sorted array. Find 23."
+
+pointer lo on a at 0
+pointer hi on a at 9
+pointer mid on a at 4
+say "Start with lo, hi, and mid."
+
+highlight a 4 red
+say "16 is less than 23. Move lo right."
+move lo to 5
+
+move mid to 7
+highlight a 7 red
+say "56 is greater than 23. Move hi left."
+move hi to 6
+
+move mid to 5
+highlight a 5 green
+say "Found 23 at index 5."
+flash a
+
+code python at 0, -3 as src:
+  def search(nums, target):
+      lo, hi = 0, len(nums) - 1
+      while lo <= hi:
+          mid = (lo + hi) // 2
+          if nums[mid] == target:
+              return mid
+          elif nums[mid] < target:
+              lo = mid + 1
+          else:
+              hi = mid - 1
+
+formula "O(\log n)" at 0, -7 size 48 as big_o
+box big_o
+say "Every step eliminates half the array. Logarithmic time."

@@ -1,0 +1,30 @@
+# Cross Product — area and perpendicular direction.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Cross Product"
+
+grid
+vector 3, 0 blue as a
+label a "\vec{a}" below
+vector 1, 2 green as b
+label b "\vec{b}" left
+say "Two vectors in a plane."
+
+polygon 0,0 3,0 4,2 1,2 filled as para
+say "The parallelogram they span. Its area is the cross product magnitude."
+
+formula "\vec{a} \times \vec{b} = a_x b_y - a_y b_x" at 0, -2.5 size 36 as eq
+change eq to "= 3 \times 2 - 0 \times 1 = 6"
+box eq
+say "The cross product gives a signed area. Positive means counterclockwise."
+
+formula "|\vec{a} \times \vec{b}| = |\vec{a}||\vec{b}|\sin\theta" at 0, -5 size 28 as geo
+box geo
+say "In 3D, the result is a vector perpendicular to both inputs."
+
+text "Parallel → cross = 0" at 0, -7 size 24 yellow
+text "Perpendicular → cross = max" at 0, -7.7 size 24 green
+say "Cross product: area, torque, and the right-hand rule."
+flash eq

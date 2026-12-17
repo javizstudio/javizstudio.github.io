@@ -1,0 +1,25 @@
+# Matrix Multiplication — rows times columns.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Matrix Multiplication"
+
+formula "A = \begin{pmatrix} 1 & 2 \\\\ 3 & 4 \end{pmatrix}" at -2, 2 size 36 as matA
+formula "B = \begin{pmatrix} 5 & 6 \\\\ 7 & 8 \end{pmatrix}" at 2, 2 size 36 as matB
+say "Two matrices. How do we multiply them?"
+
+formula "C_{ij} = \sum_k A_{ik} \cdot B_{kj}" at 0, -0.5 size 36 as rule
+say "Each entry is a dot product of a row and a column."
+box rule
+
+formula "C_{11} = 1 \times 5 + 2 \times 7 = 19" at 0, -2.5 size 28
+formula "C_{12} = 1 \times 6 + 2 \times 8 = 22" at 0, -3.3 size 28
+formula "C_{21} = 3 \times 5 + 4 \times 7 = 43" at 0, -4.1 size 28
+formula "C_{22} = 3 \times 6 + 4 \times 8 = 50" at 0, -4.9 size 28
+say "Four dot products. Four entries."
+
+formula "C = \begin{pmatrix} 19 & 22 \\\\ 43 & 50 \end{pmatrix}" at 0, -6.5 size 40 as result
+box result
+say "Matrices transform space. Multiplication chains transformations."
+flash result

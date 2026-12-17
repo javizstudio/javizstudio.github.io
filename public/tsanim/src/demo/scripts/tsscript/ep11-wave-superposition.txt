@@ -1,0 +1,28 @@
+# Wave Superposition — two waves combine constructively and destructively.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Wave Superposition"
+
+axes x from 0 to 8, y from -3 to 3 plain
+plot f(x) = sin(2x) blue
+label f "wave 1"
+say "A sine wave traveling right."
+
+plot g(x) = sin(2x + 1) green
+label g "wave 2"
+say "A second wave, slightly shifted."
+
+plot h(x) = sin(2x) + sin(2x + 1) red
+label h "sum"
+say "They add together. Peaks reinforce. Troughs cancel."
+
+hide f and g and h
+formula "A_1\sin(\omega t) + A_2\sin(\omega t + \phi)" at 0, 1 size 32 as eq
+say "The result depends on the phase difference."
+
+change eq to "2A\cos\left(\frac{\phi}{2}\right)\sin\left(\omega t + \frac{\phi}{2}\right)"
+box eq
+say "When in phase: constructive. Out of phase: destructive."
+flash eq

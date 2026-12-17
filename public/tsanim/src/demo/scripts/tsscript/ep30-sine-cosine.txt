@@ -1,0 +1,31 @@
+# Sine & Cosine — born from the unit circle.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Sine & Cosine"
+
+axes x from -1.5 to 1.5, y from -1.5 to 1.5 plain
+circle radius 1 at 0, 0 as unit
+say "The unit circle. Radius one."
+
+dot at 1, 0 yellow radius 0.1 as p
+trace p
+line from 0,0 to 1,0 blue as radius_line
+say "A point on the circle. The angle starts at zero."
+
+move p along unit over 4s linear
+say "As the point rotates, its x is cosine, its y is sine."
+
+hide unit and p and radius_line
+axes x from 0 to 7, y from -1.5 to 1.5 plain
+plot f(x) = sin(x) blue
+label f "sin(x)"
+plot g(x) = cos(x) red
+label g "cos(x)"
+say "Unroll the circle and you get these waves."
+
+formula "\sin^2\theta + \cos^2\theta = 1" at 0, -3 size 48 as identity
+box identity
+say "The Pythagorean identity. Always true. For any angle."
+flash identity

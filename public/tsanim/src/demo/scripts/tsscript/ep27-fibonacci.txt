@@ -1,0 +1,31 @@
+# Fibonacci Sequence — numbers that build on themselves.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Fibonacci Sequence"
+
+formula "1, 1, 2, 3, 5, 8, 13, 21, 34, 55, \ldots" at 0, 3 size 28 as seq
+say "Each number is the sum of the two before it."
+
+formula "F_n = F_{n-1} + F_{n-2}" at 0, 1.5 size 48 as rule
+box rule
+say "A simple rule that creates infinite complexity."
+
+code python at 0, -1 as src:
+  def fib(n):
+      if n <= 1: return n
+      a, b = 0, 1
+      for _ in range(n):
+          a, b = b, a + b
+      return a
+
+say "The iterative version runs in O(n) time."
+
+formula "F_n = \frac{\phi^n - \psi^n}{\sqrt{5}}" at 0, -5 size 36 as closed
+say "There is even a closed-form formula using the golden ratio."
+box closed
+
+formula "\phi = \frac{1+\sqrt{5}}{2}" at 0, -7 size 32
+say "Fibonacci connects to the golden ratio, spirals, and nature."
+flash rule

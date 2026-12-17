@@ -1,0 +1,29 @@
+# Hooke's Law — springs, restoring force, and oscillation.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Hooke's Law"
+
+```js
+const { spring, run } = await importPlugin("physics");
+const { trace } = await importPlugin("core");
+spring("s", { anchor: [0, 3], stretch: 2, k: 4, damping: 0.1 });
+trace("trail", "s/b0", { color: "cyan" });
+play({ runTime: 5 }, run("s", 5));
+```
+
+say "A mass on a spring oscillates around equilibrium."
+
+formula "F = -kx" at 0, -3 size 64 as hooke
+say "Force is proportional to displacement. Opposite direction."
+box hooke
+
+formula "\omega = \sqrt{\frac{k}{m}}" at -2, -5.5 size 36
+formula "T = 2\pi\sqrt{\frac{m}{k}}" at 2, -5.5 size 36 as period
+say "Stiffer spring, faster oscillation. Heavier mass, slower."
+
+formula "x(t) = A\cos(\omega t + \phi)" at 0, -7.5 size 32 as motion
+say "Position follows a cosine. Simple harmonic motion again."
+box motion
+flash hooke

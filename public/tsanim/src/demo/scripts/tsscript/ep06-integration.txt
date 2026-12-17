@@ -1,0 +1,31 @@
+# Integration — from rectangles to exact area.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "What is an Integral?"
+
+axes x from 0 to 5, y from 0 to 6
+plot f(x) = x^2 / 4 + 1 blue
+label f
+
+rectangles under f from 1 to 4 width 1 as r
+say "Rough rectangles estimate the area under the curve."
+
+change r width 0.5
+say "More rectangles, better estimate."
+
+change r width 0.1
+say "Even more. Getting closer."
+
+together over 1.5s:
+  hide r
+  area under f from 1 to 4 as A
+say "In the limit, we get the exact area."
+
+formula "\int_1^4 \left(\frac{x^2}{4} + 1\right) dx" at 0, 5.5 size 36 as eq
+change eq to "= \left[\frac{x^3}{12} + x\right]_1^4"
+change eq to "= \frac{64}{12} + 4 - \frac{1}{12} - 1"
+change eq to "= 8.25"
+box eq
+flash A

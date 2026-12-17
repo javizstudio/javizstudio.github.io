@@ -1,0 +1,36 @@
+# DFS — depth-first search through a tree.
+intro script-tsscript/intro
+outro script-tsscript/outro
+format vertical
+
+title "Depth-First Search"
+
+tree as t at 0, 2:
+  A
+    B
+      D
+      E
+    C
+      F
+      G
+
+say "A tree with 7 nodes. DFS goes deep before going wide."
+walk t A B D
+say "Go left as deep as possible."
+walk t D B E
+say "Backtrack, then explore the next branch."
+walk t E B A C F
+walk t F C G
+highlight t G red
+say "Every node visited exactly once."
+
+code python at 0, -4 as src:
+  def dfs(node):
+      if not node: return
+      visit(node)
+      dfs(node.left)
+      dfs(node.right)
+
+formula "O(V + E)" at 0, -7.5 size 48 as big_o
+box big_o
+say "DFS uses a stack. BFS uses a queue. Same complexity, different order."
