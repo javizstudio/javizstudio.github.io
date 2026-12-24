@@ -22,8 +22,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-    title: "Javiz — See Code in Action",
-    description: "A visual playground where kids learn algorithms through animations and interactive code.",
+    title: "Javiz Studio",
+    description: "Small, focused tools for explaining and learning: tsanim and Quest School.",
 };
 
 export default function RootLayout({

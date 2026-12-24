@@ -19,8 +19,9 @@ export function ThemeToggle() {
         return () => clearTimeout(t);
     }, []);
 
-    const index = Math.max(0, THEMES.findIndex((t) => t.id === theme));
-    const current = THEMES[mounted ? index : 0];
+    // Until mounted, render the same thing the server did (light), so hydration matches
+    const index = mounted ? Math.max(0, THEMES.findIndex((t) => t.id === theme)) : 0;
+    const current = THEMES[index];
     const next = THEMES[(index + 1) % THEMES.length];
     const go = () => setTheme(next.id);
 
